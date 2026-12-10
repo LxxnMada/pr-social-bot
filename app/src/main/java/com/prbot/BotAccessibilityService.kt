@@ -178,10 +178,14 @@ class BotAccessibilityService : AccessibilityService() {
     private fun tick() {
         val root = rootInActiveWindow
         if (root == null) { debug("ROOT NULL : le service ne lit pas l'écran"); return }
-        debug("Lu : ${root.packageName} · ${countTexts(root)} textes · Commencer=${has(root, "Commencer")}")
 
         val pkg = root.packageName?.toString() ?: ""
         if (pkg == packageName) return // on est dans PR Bot
+
+        // Diagnostic (à supprimer quand tout marche)
+        val dump = mutableListOf<String>()
+        collect(root, dump)
+        debug("${dump.size} · Commencer=${has(root, "Commencer")} · " + dump.takeLast(5).joinToString(" | "))
 
         // Tu es parti faire l'action à la main (Instagram) : on attend ton retour
         if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
@@ -252,21 +256,38 @@ class BotAccessibilityService : AccessibilityService() {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
-    private fun countTexts(n: AccessibilityNodeInfo?): Int {
-        if (n == null) return 0
-        var c = if (!n.text.isNullOrEmpty() || !n.contentDescription.isNullOrEmpty()) 1 else 0
-        for (i in 0 until n.childCount) c += countTexts(n.getChild(i))
-        return c
+    private fun collect(n: AccessibilityNodeInfo?, out: MutableList<String>) {
+        if (n == null) return
+        val t = (n.text ?: n.contentDescription)?.toString()
+        if (!t.isNullOrBlank()) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            out.add("${r.top}:${t.take(16)}")
+        }
+        for (i in 0 until n.childCount) collect(n.getChild(i), out)
     }
 
-    // ---------- Lecture et clic par texte ----------
+    // ---------- Lecture et clic par texte (parcours manuel de l'arbre) ----------
+
+    private fun findAll(n: AccessibilityNodeInfo?, text: String, out: MutableList<AccessibilityNodeInfo>) {
+        if (n == null) return
+        val t = text.lowercase()
+        if ((n.text?.toString()?.lowercase() ?: "").contains(t) ||
+            (n.contentDescription?.toString()?.lowercase() ?: "").contains(t)) out.add(n)
+        for (i in 0 until n.childCount) findAll(n.getChild(i), text, out)
+    }
 
     private fun has(root: AccessibilityNodeInfo, text: String): Boolean =
-        try { root.findAccessibilityNodeInfosByText(text).isNotEmpty() } catch (e: Exception) { false }
+        try {
+            val l = mutableListOf<AccessibilityNodeInfo>()
+            findAll(root, text, l)
+            l.isNotEmpty()
+        } catch (e: Exception) { false }
 
     private fun clickText(root: AccessibilityNodeInfo, text: String): Boolean {
-        val nodes = try { root.findAccessibilityNodeInfosByText(text) } catch (e: Exception) { return false }
-        for (n in nodes) {
+        val l = mutableListOf<AccessibilityNodeInfo>()
+        try { findAll(root, text, l) } catch (e: Exception) { return false }
+        for (n in l) {
             if (clickNode(n)) return true
         }
         return false
