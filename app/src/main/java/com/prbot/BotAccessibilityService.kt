@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -22,8 +23,13 @@ class BotAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var running = false
     private var cycleCount = 0
-    private var currentTask = 0
     private var config: BotConfig? = null
+
+    // État du cycle
+    private var linkClicked = false
+    private var linkClickedAt = 0L
+    private var sheetPkg = ""
+    private var leftApp = false
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
@@ -45,9 +51,10 @@ class BotAccessibilityService : AccessibilityService() {
         if (running) return
         running = true
         cycleCount = 0
-        currentTask = 0
+        linkClicked = false
+        leftApp = false
         config = BotConfigStore.load(this)
-        step()
+        loop()
     }
 
     fun stopBot() {
@@ -58,9 +65,9 @@ class BotAccessibilityService : AccessibilityService() {
 
     val isRunning: Boolean get() = running
     val cycles: Int get() = cycleCount
-    val taskIndex: Int get() = currentTask
+    val taskIndex: Int get() = 0
     val maxCycles: Int get() = config?.maxCycles ?: 0
-    val taskTotal: Int get() = config?.tasks?.size ?: 0
+    val taskTotal: Int get() = 1
 
     // ---------- Bulle flottante ----------
 
@@ -154,83 +161,113 @@ class BotAccessibilityService : AccessibilityService() {
         bubble = null
     }
 
-    // ---------- Logique du bot ----------
+    // ---------- Boucle : lit l'écran et agit ----------
 
-    private fun step() {
+    private fun loop() {
         if (!running) return
-        val cfg = config ?: return
-        if (cfg.tasks.isEmpty()) { running = false; return }
-
-        val task = cfg.tasks[currentTask]
-        skipFullTasks(0) {
-            executeSequence(task, 0) {
-                handler.postDelayed({
-                    if (!running) return@postDelayed
-                    if (cfg.simulateScroll) fakeScroll()
-                    currentTask++
-                    if (currentTask >= cfg.tasks.size) {
-                        currentTask = 0
-                        cycleCount++
-                        if (cfg.maxCycles > 0 && cycleCount >= cfg.maxCycles) {
-                            running = false; return@postDelayed
-                        }
-                    }
-                    step()
-                }, cfg.pauseBetweenTasksMs + jitter(cfg.pauseBetweenTasksMs, cfg.jitterPercent))
-            }
+        val cfg = config
+        val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
+        try { tick() } catch (e: Exception) { }
+        if (running) {
+            val pct = cfg?.jitterPercent ?: 10
+            handler.postDelayed({ loop() }, base + jitter(base, pct))
         }
     }
 
-    // ---------- Détection des tâches complètes ----------
+    private fun tick() {
+        val root = rootInActiveWindow ?: return
+        val pkg = root.packageName?.toString() ?: ""
+        if (pkg == packageName) return // on est dans PR Bot
 
-    // Vrai si la feuille affiche « Toutes les places sont prises »
-    private fun isTaskFull(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        return try {
-            root.findAccessibilityNodeInfosByText("places sont prises").isNotEmpty()
-        } catch (e: Exception) { false }
+        // Tu es parti faire l'action à la main (Instagram) : on attend ton retour
+        if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
+            leftApp = true
+            return
+        }
+
+        // 1. Tâche complète -> suivante
+        if (has(root, "places sont prises")) {
+            linkClicked = false
+            leftApp = false
+            clickText(root, "Tâche suivante")
+            return
+        }
+
+        // 2. Lien du profil/de la publication (feuille « En cours »)
+        if (!linkClicked && has(root, "Vérifier mon") && has(root, "instagram.com")) {
+            if (clickText(root, "instagram.com")) {
+                linkClicked = true
+                linkClickedAt = System.currentTimeMillis()
+                sheetPkg = pkg
+                leftApp = false
+            }
+            return
+        }
+
+        // 3. Retour sur la plateforme -> Vérifier
+        if (linkClicked && has(root, "Vérifier mon")) {
+            val waited = System.currentTimeMillis() - linkClickedAt
+            if (leftApp || waited > 30000) {
+                if (clickText(root, "Vérifier mon")) {
+                    linkClicked = false
+                    leftApp = false
+                    cycleCount++
+                    val max = config?.maxCycles ?: 0
+                    if (max > 0 && cycleCount >= max) {
+                        handler.postDelayed({ stopBot() }, 2500)
+                    }
+                }
+            }
+            return
+        }
+
+        // 4. Après vérification -> Tâche suivante
+        if (has(root, "Tâche suivante")) {
+            clickText(root, "Tâche suivante")
+            return
+        }
+
+        // 5. Feuille d'une tâche libre -> Commencer
+        if (has(root, "Commencer")) {
+            clickText(root, "Commencer")
+            return
+        }
+
+        // 6. Liste : ouvre la première tâche Abonnement ou J'aime
+        if (clickText(root, "Abonnement sur")) return
+        clickText(root, "J'aime sur")
     }
 
-    // Clique sur l'élément contenant ce texte (ou son parent cliquable)
-    private fun clickByText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val nodes = try {
-            root.findAccessibilityNodeInfosByText(text)
-        } catch (e: Exception) { return false }
+    // ---------- Lecture et clic par texte ----------
+
+    private fun has(root: AccessibilityNodeInfo, text: String): Boolean =
+        try { root.findAccessibilityNodeInfosByText(text).isNotEmpty() } catch (e: Exception) { false }
+
+    private fun clickText(root: AccessibilityNodeInfo, text: String): Boolean {
+        val nodes = try { root.findAccessibilityNodeInfosByText(text) } catch (e: Exception) { return false }
         for (n in nodes) {
-            var cur: AccessibilityNodeInfo? = n
-            while (cur != null) {
-                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                cur = cur.parent
-            }
+            if (clickNode(n)) return true
         }
         return false
     }
 
-    // Tant que la tâche est complète, passe à la suivante (20 essais max)
-    private fun skipFullTasks(attempt: Int, onReady: () -> Unit) {
-        if (!running) return
-        if (isTaskFull()) {
-            if (attempt >= 20) { running = false; return }
-            if (!clickByText("Tâche suivante")) tap(540f, 2012f) {}
-            handler.postDelayed({ skipFullTasks(attempt + 1, onReady) }, 1800)
-        } else {
-            onReady()
+    // Clique le nœud ou son parent cliquable ; sinon tape au centre de sa position réelle
+    private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = n
+        while (cur != null) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            cur = cur.parent
         }
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0) {
+            tap(r.exactCenterX(), r.exactCenterY())
+            return true
+        }
+        return false
     }
 
     // ---------- Gestes ----------
-
-    private fun executeSequence(points: List<ClickPoint>, idx: Int, onDone: () -> Unit) {
-        if (!running || idx >= points.size) { onDone(); return }
-        val p = points[idx]
-        val cfg = config!!
-        tap(p.x, p.y) {
-            handler.postDelayed({
-                executeSequence(points, idx + 1, onDone)
-            }, p.delayMs + jitter(p.delayMs, cfg.jitterPercent))
-        }
-    }
 
     private fun jitter(base: Long, pct: Int): Long {
         if (pct <= 0) return 0
@@ -238,25 +275,10 @@ class BotAccessibilityService : AccessibilityService() {
         return Random.nextLong(-delta, delta + 1)
     }
 
-    private fun tap(x: Float, y: Float, onDone: () -> Unit) {
+    private fun tap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
-            .build()
-        dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(g: GestureDescription?) = onDone()
-            override fun onCancelled(g: GestureDescription?) = onDone()
-        }, null)
-    }
-
-    private fun fakeScroll() {
-        val display = resources.displayMetrics
-        val cx = display.widthPixels / 2f
-        val startY = display.heightPixels * 0.7f
-        val endY = display.heightPixels * 0.3f
-        val path = Path().apply { moveTo(cx, startY); lineTo(cx, endY) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 400))
             .build()
         dispatchGesture(gesture, null, null)
     }
