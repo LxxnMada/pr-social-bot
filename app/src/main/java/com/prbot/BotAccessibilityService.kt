@@ -2,6 +2,7 @@ package com.prbot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -32,6 +33,16 @@ class BotAccessibilityService : AccessibilityService() {
     private var sheetPkg = ""
     private var leftApp = false
 
+    // Retour automatique après ton suivi
+    private var lastReturnAttempt = 0L
+    private var returnAttempts = 0
+
+    // Tâches déjà prises (à ignorer) et actualisation
+    private val skipped = mutableSetOf<String>()
+    private var lastRefresh = 0L
+    private var refreshGap = REFRESH_MS
+    private var lastClose = 0L
+
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
     private val bubbleTick = object : Runnable {
@@ -54,6 +65,7 @@ class BotAccessibilityService : AccessibilityService() {
         cycleCount = 0
         linkClicked = false
         leftApp = false
+        skipped.clear()
         config = BotConfigStore.load(this)
         loop()
     }
@@ -176,19 +188,33 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun tick() {
-        val root = rootInActiveWindow
-        if (root == null) return
+        val root = rootInActiveWindow ?: return
 
         val pkg = root.packageName?.toString() ?: ""
         if (pkg == packageName) return // on est dans PR Bot
 
-        // Tu es parti faire l'action à la main (Instagram) : on attend ton retour
+        // Tu es dans Instagram : dès que tu as suivi, on revient sur la plateforme
         if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
             leftApp = true
+            if (hasFollowedButton(root)) returnToPlatform()
             return
         }
 
-        // 1. Tâche complète -> suivante
+        // 1. Tâche déjà prise -> on la mémorise, on ferme la fenêtre
+        if (has(root, "déjà pris cette tâche")) {
+            rememberHandle(root)
+            closeSheet(root)
+            return
+        }
+
+        // 2. Fenêtre J'aime / Commentaire non commencée -> on ferme (abonnements uniquement)
+        if (!has(root, "Vérifier mon") &&
+            (has(root, "Copiez le commentaire") || has(root, "aimez-la") || has(root, "collez le commentaire"))) {
+            closeSheet(root)
+            return
+        }
+
+        // 3. Tâche complète -> suivante
         if (has(root, "places sont prises")) {
             linkClicked = false
             leftApp = false
@@ -196,7 +222,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Une autre tâche est en cours -> on l'ouvre
+        // 4. Une autre tâche est en cours -> on l'ouvre
         if (has(root, "autre tâche en cours")) {
             linkClicked = false
             leftApp = false
@@ -204,18 +230,19 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 3. Lien du profil/de la publication (feuille « En cours »)
+        // 5. Lien du profil (feuille « En cours »)
         if (!linkClicked && has(root, "Vérifier mon") && has(root, "instagram.com")) {
             if (clickText(root, "instagram.com")) {
                 linkClicked = true
                 linkClickedAt = System.currentTimeMillis()
                 sheetPkg = pkg
                 leftApp = false
+                returnAttempts = 0
             }
             return
         }
 
-        // 4. Retour sur la plateforme -> Vérifier
+        // 6. Retour sur la plateforme -> Vérifier
         if (linkClicked && has(root, "Vérifier mon")) {
             val waited = System.currentTimeMillis() - linkClickedAt
             if (leftApp || waited > 30000) {
@@ -232,19 +259,19 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 5. Après vérification -> Tâche suivante
+        // 7. Après vérification -> Tâche suivante
         if (has(root, "Tâche suivante")) {
             clickText(root, "Tâche suivante")
             return
         }
 
-        // 6. Feuille d'une tâche libre -> Commencer
+        // 8. Feuille d'une tâche libre -> Commencer
         if (has(root, "Commencer")) {
             clickText(root, "Commencer")
             return
         }
 
-        // 7. Liste avec bandeau « Tâche en cours » -> Continuer
+        // 9. Liste avec bandeau « Tâche en cours » -> Continuer
         if (has(root, "Tâche en cours") && has(root, "Continuer")) {
             linkClicked = false
             leftApp = false
@@ -252,9 +279,145 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 8. Liste : ouvre la première tâche Abonnement ou J'aime
-        if (clickText(root, "Abonnement sur")) return
-        clickText(root, "J'aime sur")
+        // 10. Liste : première tâche Abonnement Instagram non déjà prise, sinon actualiser
+        if (openNextSubscription(root)) return
+        if (onList(root)) refreshList()
+    }
+
+    // ---------- Détection de ton suivi et retour ----------
+
+    private val followedLabels = setOf(
+        "abonné(e)", "abonné", "abonnée", "following", "suivi(e)", "demandé", "demandé(e)", "requested"
+    )
+
+    private fun hasFollowedButton(n: AccessibilityNodeInfo?): Boolean {
+        if (n == null) return false
+        val t = norm(n.text?.toString()).trim()
+        val d = norm(n.contentDescription?.toString()).trim()
+        if (t in followedLabels || d in followedLabels) return true
+        for (i in 0 until n.childCount) if (hasFollowedButton(n.getChild(i))) return true
+        return false
+    }
+
+    // 1er essai : retour Android. 2e essai : relance de Chrome. Ensuite on alterne.
+    private fun returnToPlatform() {
+        val now = System.currentTimeMillis()
+        if (now - lastReturnAttempt < 1500) return
+        lastReturnAttempt = now
+        returnAttempts++
+        if (returnAttempts % 2 == 1) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } else {
+            try {
+                val i = packageManager.getLaunchIntentForPackage(sheetPkg)
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(i)
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
+    // ---------- Liste : choix des abonnements et actualisation ----------
+
+    private fun onList(root: AccessibilityNodeInfo): Boolean =
+        has(root, "mieux payées") || has(root, "tâches sur") || has(root, "tâches ·")
+
+    private fun openNextSubscription(root: AccessibilityNodeInfo): Boolean {
+        val l = mutableListOf<AccessibilityNodeInfo>()
+        try { findAll(root, "Abonnement sur Instagram", l) } catch (e: Exception) { return false }
+        for (n in l) {
+            val txt = norm(rowText(rowOf(n)))
+            if (skipped.any { txt.contains(norm(it)) }) continue
+            if (clickNode(n)) return true
+        }
+        return false
+    }
+
+    private fun countText(n: AccessibilityNodeInfo?, t: String): Int {
+        if (n == null) return 0
+        var c = if (norm(n.text?.toString()).contains(t) ||
+            norm(n.contentDescription?.toString()).contains(t)) 1 else 0
+        for (i in 0 until n.childCount) c += countText(n.getChild(i), t)
+        return c
+    }
+
+    // Remonte jusqu'au conteneur qui ne contient que cette ligne de tâche
+    private fun rowOf(n: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        var cur = n
+        for (k in 0 until 4) {
+            val p = cur.parent ?: return cur
+            if (countText(p, "abonnement sur instagram") > 1) return cur
+            cur = p
+        }
+        return cur
+    }
+
+    private fun rowText(n: AccessibilityNodeInfo?): String {
+        if (n == null) return ""
+        val sb = StringBuilder()
+        n.text?.let { sb.append(it).append(' ') }
+        n.contentDescription?.let { sb.append(it).append(' ') }
+        for (i in 0 until n.childCount) sb.append(rowText(n.getChild(i)))
+        return sb.toString()
+    }
+
+    private fun refreshList() {
+        val now = System.currentTimeMillis()
+        if (now - lastRefresh < refreshGap) return
+        lastRefresh = now
+        refreshGap = REFRESH_MS + Random.nextLong(0, 2000)
+        val d = resources.displayMetrics
+        val x = d.widthPixels / 2f
+        val path = Path().apply {
+            moveTo(x, d.heightPixels * 0.35f)
+            lineTo(x, d.heightPixels * 0.80f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    // ---------- Fenêtres : mémoriser et fermer ----------
+
+    private fun collectHandles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+        if (n == null) return
+        val t = n.text?.toString()?.trim() ?: ""
+        if (t.startsWith("@") && t.length > 1 && !t.contains(' ')) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.width() > 0) out.add(Pair(r.top, t))
+        }
+        for (i in 0 until n.childCount) collectHandles(n.getChild(i), out)
+    }
+
+    // Le @compte de la tâche est juste au-dessus du libellé RÉCOMPENSE
+    private fun rememberHandle(root: AccessibilityNodeInfo) {
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "récompense", anchors)
+        val a = anchors.firstOrNull() ?: return
+        val ar = Rect()
+        a.getBoundsInScreen(ar)
+        val hs = mutableListOf<Pair<Int, String>>()
+        collectHandles(root, hs)
+        val h = hs.filter { it.first < ar.top }.maxByOrNull { it.first } ?: return
+        skipped.add(h.second)
+    }
+
+    // La croix est ~141 px (écran 1080 px) au-dessus du libellé RÉCOMPENSE, à droite
+    private fun closeSheet(root: AccessibilityNodeInfo) {
+        val now = System.currentTimeMillis()
+        if (now - lastClose < 1500) return
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "récompense", anchors)
+        val a = anchors.firstOrNull() ?: return
+        lastClose = now
+        val r = Rect()
+        a.getBoundsInScreen(r)
+        val w = resources.displayMetrics.widthPixels
+        val k = w / 1080f
+        tap(w * 0.905f, r.exactCenterY() - 141f * k)
     }
 
     // ---------- Message d'erreur ----------
@@ -340,6 +503,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val REFRESH_MS = 6000L
         var instance: BotAccessibilityService? = null
             private set
     }
