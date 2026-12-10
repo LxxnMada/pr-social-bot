@@ -37,11 +37,17 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
 
-    // Tâches déjà prises (à ignorer) et actualisation
+    // Tâches déjà prises / avec capture (à ignorer) et actualisation
     private val skipped = mutableSetOf<String>()
     private var lastRefresh = 0L
     private var refreshGap = REFRESH_MS
     private var lastClose = 0L
+
+    // Erreurs de démarrage et annulations
+    private var retryCount = 0
+    private var lastRetry = 0L
+    private var cancelTries = 0
+    private var lastCancel = 0L
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
@@ -65,6 +71,8 @@ class BotAccessibilityService : AccessibilityService() {
         cycleCount = 0
         linkClicked = false
         leftApp = false
+        retryCount = 0
+        cancelTries = 0
         skipped.clear()
         config = BotConfigStore.load(this)
         loop()
@@ -207,14 +215,53 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Fenêtre J'aime / Commentaire non commencée -> on ferme (abonnements uniquement)
+        // 2. Erreur de démarrage (connexion instable) -> Réessayer
+        if (has(root, "Impossible de commencer")) {
+            val now = System.currentTimeMillis()
+            if (now - lastRetry > 2500) {
+                lastRetry = now
+                retryCount++
+                if (retryCount > 3) {
+                    rememberHandle(root)
+                    retryCount = 0
+                    closeSheet(root)
+                } else {
+                    clickText(root, "Réessayer")
+                }
+            }
+            return
+        }
+        retryCount = 0
+
+        // 3. Tâche avec capture d'écran, ou annulée/inactive -> on l'ignore et on passe
+        if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
+            rememberHandle(root)
+            linkClicked = false
+            leftApp = false
+            val inactive = has(root, "n'est plus active")
+            if (!inactive && has(root, "Annuler la tâche") && cancelTries < 2) {
+                val now = System.currentTimeMillis()
+                if (now - lastCancel > 2000) {
+                    lastCancel = now
+                    cancelTries++
+                    clickText(root, "Annuler la tâche")
+                }
+            } else {
+                cancelTries = 0
+                closeSheet(root)
+            }
+            return
+        }
+        cancelTries = 0
+
+        // 4. Fenêtre J'aime / Commentaire non commencée -> on ferme (abonnements uniquement)
         if (!has(root, "Vérifier mon") &&
             (has(root, "Copiez le commentaire") || has(root, "aimez-la") || has(root, "collez le commentaire"))) {
             closeSheet(root)
             return
         }
 
-        // 3. Tâche complète -> suivante
+        // 5. Tâche complète -> suivante
         if (has(root, "places sont prises")) {
             linkClicked = false
             leftApp = false
@@ -222,7 +269,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 4. Une autre tâche est en cours -> on l'ouvre
+        // 6. Une autre tâche est en cours -> on l'ouvre
         if (has(root, "autre tâche en cours")) {
             linkClicked = false
             leftApp = false
@@ -230,7 +277,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 5. Lien du profil (feuille « En cours »)
+        // 7. Lien du profil (feuille « En cours »)
         if (!linkClicked && has(root, "Vérifier mon") && has(root, "instagram.com")) {
             if (clickText(root, "instagram.com")) {
                 linkClicked = true
@@ -242,7 +289,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 6. Retour sur la plateforme -> Vérifier
+        // 8. Retour sur la plateforme -> Vérifier
         if (linkClicked && has(root, "Vérifier mon")) {
             val waited = System.currentTimeMillis() - linkClickedAt
             if (leftApp || waited > 30000) {
@@ -259,19 +306,19 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 7. Après vérification -> Tâche suivante
+        // 9. Après vérification -> Tâche suivante
         if (has(root, "Tâche suivante")) {
             clickText(root, "Tâche suivante")
             return
         }
 
-        // 8. Feuille d'une tâche libre -> Commencer
+        // 10. Feuille d'une tâche libre -> Commencer
         if (has(root, "Commencer")) {
             clickText(root, "Commencer")
             return
         }
 
-        // 9. Liste avec bandeau « Tâche en cours » -> Continuer
+        // 11. Liste avec bandeau « Tâche en cours » -> Continuer
         if (has(root, "Tâche en cours") && has(root, "Continuer")) {
             linkClicked = false
             leftApp = false
@@ -279,7 +326,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 10. Liste : première tâche Abonnement Instagram non déjà prise, sinon actualiser
+        // 12. Liste : première tâche Abonnement Instagram non ignorée, sinon actualiser
         if (openNextSubscription(root)) return
         if (onList(root)) refreshList()
     }
@@ -405,7 +452,7 @@ class BotAccessibilityService : AccessibilityService() {
         skipped.add(h.second)
     }
 
-    // La croix est ~141 px (écran 1080 px) au-dessus du libellé RÉCOMPENSE, à droite
+    // La croix est ~155 px (écran 1080 px) au-dessus du libellé RÉCOMPENSE, à droite
     private fun closeSheet(root: AccessibilityNodeInfo) {
         val now = System.currentTimeMillis()
         if (now - lastClose < 1500) return
@@ -417,7 +464,7 @@ class BotAccessibilityService : AccessibilityService() {
         a.getBoundsInScreen(r)
         val w = resources.displayMetrics.widthPixels
         val k = w / 1080f
-        tap(w * 0.905f, r.exactCenterY() - 141f * k)
+        tap(w * 0.905f, r.exactCenterY() - 155f * k)
     }
 
     // ---------- Message d'erreur ----------
