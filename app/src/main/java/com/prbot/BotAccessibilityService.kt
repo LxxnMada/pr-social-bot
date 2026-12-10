@@ -2,10 +2,18 @@ package com.prbot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.TextView
+import kotlin.math.abs
 import kotlin.random.Random
 
 class BotAccessibilityService : AccessibilityService() {
@@ -16,10 +24,20 @@ class BotAccessibilityService : AccessibilityService() {
     private var currentTask = 0
     private var config: BotConfig? = null
 
+    private var wm: WindowManager? = null
+    private var bubble: TextView? = null
+    private val bubbleTick = object : Runnable {
+        override fun run() {
+            refreshBubble()
+            handler.postDelayed(this, 500)
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         config = BotConfigStore.load(this)
+        showBubble()
     }
 
     fun startBot() {
@@ -31,13 +49,111 @@ class BotAccessibilityService : AccessibilityService() {
         step()
     }
 
-    fun stopBot() { running = false; handler.removeCallbacksAndMessages(null) }
+    fun stopBot() {
+        running = false
+        handler.removeCallbacksAndMessages(null)
+        handler.post(bubbleTick) // relance le rafraîchissement de la bulle
+    }
 
     val isRunning: Boolean get() = running
     val cycles: Int get() = cycleCount
     val taskIndex: Int get() = currentTask
     val maxCycles: Int get() = config?.maxCycles ?: 0
     val taskTotal: Int get() = config?.tasks?.size ?: 0
+
+    // ---------- Bulle flottante ----------
+
+    private fun showBubble() {
+        if (bubble != null) return
+        val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        wm = manager
+
+        val size = (56 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            text = "▶"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFFFF6A1A.toInt())
+            }
+        }
+
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 400
+        }
+
+        var startX = 0; var startY = 0
+        var downX = 0f; var downY = 0f
+        var moved = false
+
+        tv.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = lp.x; startY = lp.y
+                    downX = e.rawX; downY = e.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (abs(dx) > 12 || abs(dy) > 12) moved = true
+                    if (moved) {
+                        lp.x = startX + dx.toInt()
+                        lp.y = startY + dy.toInt()
+                        manager.updateViewLayout(tv, lp)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        if (running) stopBot() else startBot()
+                        refreshBubble()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        try {
+            manager.addView(tv, lp)
+            bubble = tv
+            handler.post(bubbleTick)
+        } catch (e: Exception) {
+            bubble = null
+        }
+    }
+
+    private fun refreshBubble() {
+        val tv = bubble ?: return
+        val bg = tv.background as? GradientDrawable
+        if (running) {
+            tv.text = "■"
+            bg?.setColor(0xFFD32F2F.toInt())
+        } else {
+            tv.text = "▶"
+            bg?.setColor(0xFFFF6A1A.toInt())
+        }
+    }
+
+    private fun hideBubble() {
+        handler.removeCallbacks(bubbleTick)
+        bubble?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
+        bubble = null
+    }
+
+    // ---------- Logique du bot ----------
 
     private fun step() {
         if (!running) return
@@ -107,6 +223,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         running = false
+        hideBubble()
         handler.removeCallbacksAndMessages(null)
         instance = null
         super.onDestroy()
