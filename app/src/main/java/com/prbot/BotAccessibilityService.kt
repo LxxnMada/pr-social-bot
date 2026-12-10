@@ -20,7 +20,6 @@ class BotAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         config = BotConfigStore.load(this)
-        startBot()
     }
 
     fun startBot() {
@@ -32,7 +31,13 @@ class BotAccessibilityService : AccessibilityService() {
         step()
     }
 
-    fun stopBot() { running = false; handler.removeCallbacksAndMessages(null) }
+    fun stopBot()
+    
+val isRunning: Boolean get() = running
+val cycles: Int get() = cycleCount
+val taskIndex: Int get() = currentTask
+val maxCycles: Int get() = config?.maxCycles ?: 0
+val taskTotal: Int get() = config?.tasks?.size ?: 0 { running = false; handler.removeCallbacksAndMessages(null) }
 
     private fun step() {
         if (!running) return
@@ -99,6 +104,13 @@ class BotAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() { running = false }
+
+    override fun onDestroy() {
+    running = false
+    handler.removeCallbacksAndMessages(null)
+    instance = null
+    super.onDestroy()
+    }
 
     companion object {
         var instance: BotAccessibilityService? = null
