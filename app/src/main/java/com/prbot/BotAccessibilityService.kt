@@ -182,11 +182,6 @@ class BotAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString() ?: ""
         if (pkg == packageName) return // on est dans PR Bot
 
-        // Diagnostic (à supprimer quand tout marche)
-        val dump = mutableListOf<String>()
-        collect(root, dump)
-        debug("${dump.size} · Commencer=${has(root, "Commencer")} · " + dump.takeLast(5).joinToString(" | "))
-
         // Tu es parti faire l'action à la main (Instagram) : on attend ton retour
         if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
             leftApp = true
@@ -201,7 +196,15 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Lien du profil/de la publication (feuille « En cours »)
+        // 2. Une autre tâche est en cours -> on l'ouvre
+        if (has(root, "autre tâche en cours")) {
+            linkClicked = false
+            leftApp = false
+            clickText(root, "Ouvrir l'autre tâche")
+            return
+        }
+
+        // 3. Lien du profil/de la publication (feuille « En cours »)
         if (!linkClicked && has(root, "Vérifier mon") && has(root, "instagram.com")) {
             if (clickText(root, "instagram.com")) {
                 linkClicked = true
@@ -212,7 +215,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 3. Retour sur la plateforme -> Vérifier
+        // 4. Retour sur la plateforme -> Vérifier
         if (linkClicked && has(root, "Vérifier mon")) {
             val waited = System.currentTimeMillis() - linkClickedAt
             if (leftApp || waited > 30000) {
@@ -229,24 +232,32 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 4. Après vérification -> Tâche suivante
+        // 5. Après vérification -> Tâche suivante
         if (has(root, "Tâche suivante")) {
             clickText(root, "Tâche suivante")
             return
         }
 
-        // 5. Feuille d'une tâche libre -> Commencer
+        // 6. Feuille d'une tâche libre -> Commencer
         if (has(root, "Commencer")) {
             clickText(root, "Commencer")
             return
         }
 
-        // 6. Liste : ouvre la première tâche Abonnement ou J'aime
+        // 7. Liste avec bandeau « Tâche en cours » -> Continuer
+        if (has(root, "Tâche en cours") && has(root, "Continuer")) {
+            linkClicked = false
+            leftApp = false
+            clickText(root, "Continuer")
+            return
+        }
+
+        // 8. Liste : ouvre la première tâche Abonnement ou J'aime
         if (clickText(root, "Abonnement sur")) return
         clickText(root, "J'aime sur")
     }
 
-    // ---------- Diagnostic ----------
+    // ---------- Message d'erreur ----------
 
     private var lastDebug = 0L
     private fun debug(msg: String) {
@@ -254,17 +265,6 @@ class BotAccessibilityService : AccessibilityService() {
         if (now - lastDebug < 3000) return
         lastDebug = now
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-    }
-
-    private fun collect(n: AccessibilityNodeInfo?, out: MutableList<String>) {
-        if (n == null) return
-        val t = (n.text ?: n.contentDescription)?.toString()
-        if (!t.isNullOrBlank()) {
-            val r = Rect()
-            n.getBoundsInScreen(r)
-            out.add("${r.top}:${t.take(16)}")
-        }
-        for (i in 0 until n.childCount) collect(n.getChild(i), out)
     }
 
     // ---------- Lecture et clic par texte (parcours manuel de l'arbre) ----------
