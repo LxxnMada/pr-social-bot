@@ -4,7 +4,7 @@
     <application
         android:allowBackup="true"
         android:label="PR Bot"
-        android:theme="@style/Theme.PRBot"">
+        android:theme="@style/Theme.PRBot">
         <activity
             android:name=".MainActivity"
             android:exported="true">
