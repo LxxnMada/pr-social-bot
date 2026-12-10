@@ -12,6 +12,20 @@
         android:textSize="28sp"
         android:textStyle="bold"/>
 
+    <TextView android:id="@+id/tvAccess"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textSize="14sp"/>
+
+    <TextView android:id="@+id/tvBot"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textSize="14sp"
+        android:textColor="#AAAAAA"
+        android:text="Bot : arrêté"/>
+
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
