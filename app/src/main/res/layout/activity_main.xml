@@ -5,24 +5,57 @@
     android:orientation="vertical"
     android:padding="16dp">
 
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:text="Config JSON (tâches + points)"/>
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="PR Bot"
+        android:textSize="28sp"
+        android:textStyle="bold"/>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Config JSON (tâches + points)"
+        android:textColor="#AAAAAA"/>
 
     <EditText android:id="@+id/configEdit"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:layout_marginTop="8dp"
         android:gravity="top|start"
         android:inputType="textMultiLine"
-        android:background="#EEEEEE"
-        android:padding="8dp"/>
+        android:background="#1A1A22"
+        android:textColor="#E8E8F0"
+        android:fontFamily="monospace"
+        android:textSize="13sp"
+        android:padding="12dp"/>
 
-    <Button android:id="@+id/btnSave" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:text="💾 Sauvegarder"/>
-    <Button android:id="@+id/btnAccess" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:text="♿ Activer le service d'accessibilité"/>
-    <Button android:id="@+id/btnStart" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:text="▶️ Démarrer"/>
-    <Button android:id="@+id/btnStop" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:text="⏹ Arrêter"/>
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnSave"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="💾 Sauvegarder"/>
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnAccess"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="♿ Activer le service d'accessibilité"/>
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnStart"
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:layout_marginTop="8dp"
+        android:text="▶️ Démarrer"/>
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnStop"
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:layout_marginTop="8dp"
+        android:backgroundTint="#D32F2F"
+        android:text="⏹ Arrêter"/>
 </LinearLayout>
