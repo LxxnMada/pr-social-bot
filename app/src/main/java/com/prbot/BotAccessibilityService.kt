@@ -31,23 +31,23 @@ class BotAccessibilityService : AccessibilityService() {
         step()
     }
 
-    fun stopBot()
-    
-val isRunning: Boolean get() = running
-val cycles: Int get() = cycleCount
-val taskIndex: Int get() = currentTask
-val maxCycles: Int get() = config?.maxCycles ?: 0
-val taskTotal: Int get() = config?.tasks?.size ?: 0 { running = false; handler.removeCallbacksAndMessages(null) }
+    fun stopBot() { running = false; handler.removeCallbacksAndMessages(null) }
+
+    val isRunning: Boolean get() = running
+    val cycles: Int get() = cycleCount
+    val taskIndex: Int get() = currentTask
+    val maxCycles: Int get() = config?.maxCycles ?: 0
+    val taskTotal: Int get() = config?.tasks?.size ?: 0
 
     private fun step() {
         if (!running) return
         val cfg = config ?: return
-        if (cfg.tasks.isEmpty()) return
+        if (cfg.tasks.isEmpty()) { running = false; return }
 
         val task = cfg.tasks[currentTask]
         executeSequence(task, 0) {
-            // après la tâche
             handler.postDelayed({
+                if (!running) return@postDelayed
                 if (cfg.simulateScroll) fakeScroll()
                 currentTask++
                 if (currentTask >= cfg.tasks.size) {
@@ -106,10 +106,10 @@ val taskTotal: Int get() = config?.tasks?.size ?: 0 { running = false; handler.r
     override fun onInterrupt() { running = false }
 
     override fun onDestroy() {
-    running = false
-    handler.removeCallbacksAndMessages(null)
-    instance = null
-    super.onDestroy()
+        running = false
+        handler.removeCallbacksAndMessages(null)
+        instance = null
+        super.onDestroy()
     }
 
     companion object {
