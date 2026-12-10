@@ -177,7 +177,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun tick() {
         val root = rootInActiveWindow
-        if (root == null) { debug("ROOT NULL : le service ne lit pas l'écran"); return }
+        if (root == null) return
 
         val pkg = root.packageName?.toString() ?: ""
         if (pkg == packageName) return // on est dans PR Bot
@@ -269,11 +269,14 @@ class BotAccessibilityService : AccessibilityService() {
 
     // ---------- Lecture et clic par texte (parcours manuel de l'arbre) ----------
 
+    private fun norm(s: String?): String =
+        (s ?: "").lowercase().replace('\u2019', '\'').replace('\u2018', '\'')
+
     private fun findAll(n: AccessibilityNodeInfo?, text: String, out: MutableList<AccessibilityNodeInfo>) {
         if (n == null) return
-        val t = text.lowercase()
-        if ((n.text?.toString()?.lowercase() ?: "").contains(t) ||
-            (n.contentDescription?.toString()?.lowercase() ?: "").contains(t)) out.add(n)
+        val t = norm(text)
+        if (norm(n.text?.toString()).contains(t) ||
+            norm(n.contentDescription?.toString()).contains(t)) out.add(n)
         for (i in 0 until n.childCount) findAll(n.getChild(i), text, out)
     }
 
