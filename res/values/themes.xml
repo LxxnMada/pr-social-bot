@@ -1,0 +1,8 @@
+<resources>
+  <style name="Theme.PRBot" parent="Theme.Material3.Dark.NoActionBar">
+    <item name="colorPrimary">#FF6A1A</item>
+    <item name="colorOnPrimary">#FFFFFF</item>
+    <item name="android:windowBackground">#0F0F14</item>
+    <item name="android:statusBarColor">#0F0F14</item>
+  </style>
+</resources>
