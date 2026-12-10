@@ -15,6 +15,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -167,7 +168,7 @@ class BotAccessibilityService : AccessibilityService() {
         if (!running) return
         val cfg = config
         val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
-        try { tick() } catch (e: Exception) { }
+        try { tick() } catch (e: Exception) { debug("Erreur : ${e.message}") }
         if (running) {
             val pct = cfg?.jitterPercent ?: 10
             handler.postDelayed({ loop() }, base + jitter(base, pct))
@@ -175,7 +176,10 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun tick() {
-        val root = rootInActiveWindow ?: return
+        val root = rootInActiveWindow
+        if (root == null) { debug("ROOT NULL : le service ne lit pas l'écran"); return }
+        debug("Lu : ${root.packageName} · ${countTexts(root)} textes · Commencer=${has(root, "Commencer")}")
+
         val pkg = root.packageName?.toString() ?: ""
         if (pkg == packageName) return // on est dans PR Bot
 
@@ -236,6 +240,23 @@ class BotAccessibilityService : AccessibilityService() {
         // 6. Liste : ouvre la première tâche Abonnement ou J'aime
         if (clickText(root, "Abonnement sur")) return
         clickText(root, "J'aime sur")
+    }
+
+    // ---------- Diagnostic ----------
+
+    private var lastDebug = 0L
+    private fun debug(msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastDebug < 3000) return
+        lastDebug = now
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    private fun countTexts(n: AccessibilityNodeInfo?): Int {
+        if (n == null) return 0
+        var c = if (!n.text.isNullOrEmpty() || !n.contentDescription.isNullOrEmpty()) 1 else 0
+        for (i in 0 until n.childCount) c += countTexts(n.getChild(i))
+        return c
     }
 
     // ---------- Lecture et clic par texte ----------
