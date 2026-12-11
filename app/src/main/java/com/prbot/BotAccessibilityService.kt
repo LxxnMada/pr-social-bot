@@ -248,27 +248,18 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Boucle : lit l'écran et agit ----------
 
     private fun loop() {
-    if (!running) return
-
-    config = BotConfigStore.load(this)
-    val cfg = config
-    val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
-
-    try {
-        tick()
-    } catch (e: Exception) {
-        debug("Erreur : ${e.message}")
+        if (!running) return
+        config = BotConfigStore.load(this)
+        val cfg = config
+        val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
+        try { tick() } catch (e: Exception) { debug("Erreur : ${e.message}") }
+        if (running) {
+            val pct = cfg?.jitterPercent ?: 10
+            // Pendant que tu es sur Instagram, on lit l'écran 3 fois par seconde
+            val delay = if (linkClicked) 350L else base + jitter(base, pct)
+            handler.postDelayed({ loop() }, delay)
+        }
     }
-
-    if (running) {
-        val pct = cfg?.jitterPercent ?: 10
-
-        // Pendant que tu es sur Instagram, on lit l'écran 3 fois par seconde
-        val delay = if (linkClicked) 350L else base + jitter(base, pct)
-
-        handler.postDelayed({ loop() }, delay)
-    }
-}
 
     private fun tick() {
         val now = System.currentTimeMillis()
@@ -299,7 +290,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-               // Tu es dans Instagram : dès que le suivi est détecté, retour immédiat
+        // Tu es dans Instagram : dès que le suivi est détecté, retour immédiat
         if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
             leftApp = true
             if (hasFollowedButton(root)) {
@@ -336,39 +327,36 @@ class BotAccessibilityService : AccessibilityService() {
         }
         retryCount = 0
 
-       // 3. Tâche avec capture d'écran, ou annulée/inactive -> on l'annule puis on passe
-if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
-    rememberHandle(root)
-    linkClicked = false
-    leftApp = false
-    val inactive = has(root, "n'est plus active")
+        // 3. Tâche avec capture d'écran, ou annulée/inactive -> on l'annule puis on passe
+        if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
+            rememberHandle(root)
+            linkClicked = false
+            leftApp = false
+            val inactive = has(root, "n'est plus active")
 
-    if (inactive || cancelTries > 6) {
-        // déjà annulée, ou le bot tourne en rond : on ferme la fenêtre
+            if (inactive || cancelTries > 6) {
+                cancelTries = 0
+                closeSheet(root)
+            } else if (has(root, "Oui, annuler")) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    cancelTries++
+                    note("Annulation confirmée (Oui, annuler)")
+                    clickText(root, "Oui, annuler")
+                }
+            } else if (has(root, "Annuler la tâche")) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    cancelTries++
+                    note("Tâche avec capture : Annuler la tâche")
+                    clickText(root, "Annuler la tâche")
+                }
+            } else {
+                closeSheet(root)
+            }
+            return
+        }
         cancelTries = 0
-        closeSheet(root)
-    } else if (has(root, "Oui, annuler")) {
-        // 2e fenêtre : confirmation
-        if (now - lastCancel > 1500) {
-            lastCancel = now
-            cancelTries++
-            note("Annulation confirmée (Oui, annuler)")
-            clickText(root, "Oui, annuler")
-        }
-    } else if (has(root, "Annuler la tâche")) {
-        // 1re fenêtre : bouton Annuler la tâche
-        if (now - lastCancel > 1500) {
-            lastCancel = now
-            cancelTries++
-            note("Tâche avec capture : Annuler la tâche")
-            clickText(root, "Annuler la tâche")
-        }
-    } else {
-        closeSheet(root)
-    }
-    return
-}
-cancelTries = 0
 
         // 4. Fenêtre J'aime / Commentaire non commencée -> on ferme (abonnements uniquement)
         if (!has(root, "Vérifier mon") &&
@@ -528,24 +516,25 @@ cancelTries = 0
         return false
     }
 
-    // 1er essai : retour Android. 2e essai : relance de Chrome. Ensuite on alterne.
-private fun returnToPlatform() {
-    val now = System.currentTimeMillis()
-    if (now - lastReturnAttempt < 800) return
-    lastReturnAttempt = now
-    returnAttempts++
-    if (returnAttempts % 2 == 1) {
-        try {
-            val i = packageManager.getLaunchIntentForPackage(sheetPkg)
-            if (i != null) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(i)
-            }
-        } catch (e: Exception) { }
-    } else {
-        performGlobalAction(GLOBAL_ACTION_BACK)
+    // Retour Android d'abord (ramène sur l'onglet PR.Social), relance de Chrome seulement en secours
+    private fun returnToPlatform() {
+        val now = System.currentTimeMillis()
+        if (now - lastReturnAttempt < 1200) return
+        lastReturnAttempt = now
+        returnAttempts++
+        if (returnAttempts % 4 != 0) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } else {
+            try {
+                val i = packageManager.getLaunchIntentForPackage(sheetPkg)
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(i)
+                }
+            } catch (e: Exception) { }
+        }
     }
-}
+
     // ---------- Liste : choix des abonnements et actualisation ----------
 
     private fun onList(root: AccessibilityNodeInfo): Boolean =
