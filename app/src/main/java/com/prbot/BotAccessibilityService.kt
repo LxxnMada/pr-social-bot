@@ -299,7 +299,30 @@ class BotAccessibilityService : AccessibilityService() {
             }
             return
         }
-
+        // 0. Fenêtre d'une tâche qui n'est PAS « Abonnement sur Instagram » -> on la ferme ou on l'annule
+        val title = sheetTitle(root)
+        if (title != null && !norm(title).contains("abonnement sur instagram")) {
+            linkClicked = false
+            leftApp = false
+            if (has(root, "Oui, annuler")) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    note("Autre réseau ($title) : annulation confirmée")
+                    clickText(root, "Oui, annuler")
+                }
+            } else if (has(root, "Vérifier mon") && has(root, "Annuler la tâche")) {
+                // déjà démarrée (comme sur ta capture GitHub) -> on l'annule
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    note("Autre réseau ($title) : annulation de la tâche")
+                    clickText(root, "Annuler la tâche")
+                }
+            } else {
+                note("Autre réseau ($title) : fenêtre fermée")
+                closeSheet(root)
+            }
+            return
+        }
         // 1. Tâche déjà prise -> on la mémorise, on ferme la fenêtre
         if (has(root, "déjà pris cette tâche")) {
             note("Tâche déjà prise, ignorée")
@@ -637,7 +660,34 @@ class BotAccessibilityService : AccessibilityService() {
         val k = w / 1080f
         tap(w * 0.905f, r.exactCenterY() - 155f * k)
     }
+// ---------- Type de tâche (titre de la fenêtre) ----------
 
+private val titleRegex = Regex("^(abonnement|j'aime|commentaire|vue|vues|partage|like|follow)\\w* sur .+")
+
+private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+    if (n == null) return
+    val t = n.text?.toString()?.trim() ?: ""
+    if (t.isNotEmpty() && titleRegex.matches(norm(t))) {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        out.add(Pair(r.top, t))
+    }
+    for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
+}
+
+// Le titre de la fenêtre est le texte « ... sur ... » le plus proche au-dessus de RÉCOMPENSE
+private fun sheetTitle(root: AccessibilityNodeInfo): String? {
+    return try {
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "récompense", anchors)
+        val a = anchors.firstOrNull() ?: return null
+        val ar = Rect()
+        a.getBoundsInScreen(ar)
+        val l = mutableListOf<Pair<Int, String>>()
+        collectTitles(root, l)
+        l.filter { it.first < ar.top }.maxByOrNull { it.first }?.second
+    } catch (e: Exception) { null }
+}
     // ---------- Message d'erreur ----------
 
     private var lastDebug = 0L
