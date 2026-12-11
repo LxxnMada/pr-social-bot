@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fillViewport="true">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:orientation="vertical"
     android:padding="16dp">
 
@@ -26,38 +31,73 @@
         android:textColor="#AAAAAA"
         android:text="Bot : arrêté"/>
 
+    <!-- Compteur de session -->
+    <TextView android:id="@+id/tvStats"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:background="#1A1A22"
+        android:padding="12dp"
+        android:textSize="15sp"
+        android:textColor="#E8E8F0"/>
+
+    <!-- Réglages -->
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="Config JSON (tâches + points)"
-        android:textColor="#AAAAAA"/>
+        android:text="Réglages"
+        android:textSize="18sp"
+        android:textStyle="bold"/>
 
-    <EditText android:id="@+id/configEdit"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="8dp"
-        android:gravity="top|start"
-        android:inputType="textMultiLine"
-        android:background="#1A1A22"
-        android:textColor="#E8E8F0"
-        android:fontFamily="monospace"
-        android:textSize="13sp"
-        android:padding="12dp"/>
-
-    <com.google.android.material.button.MaterialButton android:id="@+id/btnSave"
-        style="@style/Widget.Material3.Button.TonalButton"
-        android:layout_width="match_parent"
+    <TextView android:id="@+id/tvSpeed"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="💾 Sauvegarder"/>
+        android:layout_marginTop="8dp"
+        android:textColor="#AAAAAA"/>
+    <SeekBar android:id="@+id/sbSpeed"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"/>
 
+    <TextView android:id="@+id/tvRefresh"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="#AAAAAA"/>
+    <SeekBar android:id="@+id/sbRefresh"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"/>
+
+    <TextView android:id="@+id/tvEvery"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="#AAAAAA"/>
+    <SeekBar android:id="@+id/sbEvery"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"/>
+
+    <TextView android:id="@+id/tvPause"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="#AAAAAA"/>
+    <SeekBar android:id="@+id/sbPause"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"/>
+
+    <CheckBox android:id="@+id/cbVibrate"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Vibrer quand le bot s'arrête"/>
+
+    <!-- Boutons -->
     <com.google.android.material.button.MaterialButton android:id="@+id/btnAccess"
         style="@style/Widget.Material3.Button.OutlinedButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="12dp"
         android:text="♿ Activer le service d'accessibilité"/>
 
     <com.google.android.material.button.MaterialButton android:id="@+id/btnStart"
@@ -72,4 +112,39 @@
         android:layout_marginTop="8dp"
         android:backgroundTint="#D32F2F"
         android:text="⏹ Arrêter"/>
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnClearSkipped"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Vider les tâches ignorées"/>
+
+    <!-- Journal -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Journal"
+        android:textSize="18sp"
+        android:textStyle="bold"/>
+
+    <TextView android:id="@+id/tvLog"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="#1A1A22"
+        android:fontFamily="monospace"
+        android:minHeight="120dp"
+        android:padding="12dp"
+        android:textColor="#E8E8F0"
+        android:textSize="11sp"/>
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btnClearLog"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Vider le journal"/>
 </LinearLayout>
+</ScrollView>
