@@ -536,7 +536,7 @@ private fun returnToPlatform() {
     returnAttempts++
     if (returnAttempts % 2 == 1) {
         try {
-            val i = packageManager.getLaunchIntentForPackage(sheetPkg)
+            val i = packageManager.getLaunchIntentForPackage(packageName)
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(i)
