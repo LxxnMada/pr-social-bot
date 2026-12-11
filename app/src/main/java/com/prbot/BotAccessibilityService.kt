@@ -325,26 +325,39 @@ class BotAccessibilityService : AccessibilityService() {
         }
         retryCount = 0
 
-        // 3. Tâche avec capture d'écran, ou annulée/inactive -> on l'ignore et on passe
-        if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
-            note("Tâche avec capture ou inactive, ignorée")
-            rememberHandle(root)
-            linkClicked = false
-            leftApp = false
-            val inactive = has(root, "n'est plus active")
-            if (!inactive && has(root, "Annuler la tâche") && cancelTries < 2) {
-                if (now - lastCancel > 2000) {
-                    lastCancel = now
-                    cancelTries++
-                    clickText(root, "Annuler la tâche")
-                }
-            } else {
-                cancelTries = 0
-                closeSheet(root)
-            }
-            return
-        }
+       // 3. Tâche avec capture d'écran, ou annulée/inactive -> on l'annule puis on passe
+if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
+    rememberHandle(root)
+    linkClicked = false
+    leftApp = false
+    val inactive = has(root, "n'est plus active")
+
+    if (inactive || cancelTries > 6) {
+        // déjà annulée, ou le bot tourne en rond : on ferme la fenêtre
         cancelTries = 0
+        closeSheet(root)
+    } else if (has(root, "Oui, annuler")) {
+        // 2e fenêtre : confirmation
+        if (now - lastCancel > 1500) {
+            lastCancel = now
+            cancelTries++
+            note("Annulation confirmée (Oui, annuler)")
+            clickText(root, "Oui, annuler")
+        }
+    } else if (has(root, "Annuler la tâche")) {
+        // 1re fenêtre : bouton Annuler la tâche
+        if (now - lastCancel > 1500) {
+            lastCancel = now
+            cancelTries++
+            note("Tâche avec capture : Annuler la tâche")
+            clickText(root, "Annuler la tâche")
+        }
+    } else {
+        closeSheet(root)
+    }
+    return
+}
+cancelTries = 0
 
         // 4. Fenêtre J'aime / Commentaire non commencée -> on ferme (abonnements uniquement)
         if (!has(root, "Vérifier mon") &&
