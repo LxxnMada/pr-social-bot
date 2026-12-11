@@ -248,16 +248,13 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Boucle : lit l'écran et agit ----------
 
     private fun loop() {
-        if (!running) return
-        config = BotConfigStore.load(this)
-        val cfg = config
-        val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
-        try { tick() } catch (e: Exception) { debug("Erreur : ${e.message}") }
-        if (running) {
-            val pct = cfg?.jitterPercent ?: 10
-            handler.postDelayed({ loop() }, base + jitter(base, pct))
-        }
-    }
+       if (running) {
+    val pct = cfg?.jitterPercent ?: 10
+    // Pendant que tu es sur Instagram, on lit l'écran 3 fois par seconde
+    val delay = if (linkClicked) 350L else base + jitter(base, pct)
+    handler.postDelayed({ loop() }, delay)
+                    }
+                        }
 
     private fun tick() {
         val now = System.currentTimeMillis()
@@ -288,7 +285,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Tu es dans Instagram : dès que tu as suivi, on revient sur la plateforme
+               // Tu es dans Instagram : dès que le suivi est détecté, retour immédiat
         if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
             leftApp = true
             if (hasFollowedButton(root)) {
@@ -518,23 +515,23 @@ cancelTries = 0
     }
 
     // 1er essai : retour Android. 2e essai : relance de Chrome. Ensuite on alterne.
-    private fun returnToPlatform() {
-        val now = System.currentTimeMillis()
-        if (now - lastReturnAttempt < 1500) return
-        lastReturnAttempt = now
-        returnAttempts++
-        if (returnAttempts % 2 == 1) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-        } else {
-            try {
-                val i = packageManager.getLaunchIntentForPackage(sheetPkg)
-                if (i != null) {
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(i)
-                }
-            } catch (e: Exception) { }
-        }
+private fun returnToPlatform() {
+    val now = System.currentTimeMillis()
+    if (now - lastReturnAttempt < 800) return
+    lastReturnAttempt = now
+    returnAttempts++
+    if (returnAttempts % 2 == 1) {
+        try {
+            val i = packageManager.getLaunchIntentForPackage(sheetPkg)
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+            }
+        } catch (e: Exception) { }
+    } else {
+        performGlobalAction(GLOBAL_ACTION_BACK)
     }
+}
 
     // ---------- Liste : choix des abonnements et actualisation ----------
 
