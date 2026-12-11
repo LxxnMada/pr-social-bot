@@ -299,15 +299,35 @@ class BotAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
 
-        if (pkg == INSTAGRAM_PACKAGE) {
-            if (!linkClicked) return
-            if (isActionBlocked(root)) {
-                stopWithAlert("Instagram a affiché un blocage d'action")
-                return
-            }
-            handleInstagramProfile(root, now)
-            return
+       if (linkClicked && pkg == INSTAGRAM_PACKAGE && isActionBlocked(root)) {
+    stopWithAlert("Instagram a affiché un blocage d'action")
+    return
+}
+
+// Le premier Retour est lancé par handleInstagramProfile().
+// On continue jusqu'à trois, même après avoir quitté Instagram.
+if (linkClicked && followConfirmed) {
+    if (returnAttempts < 3) {
+        if (pkg == INSTAGRAM_PACKAGE || pkg == sheetPkg) {
+            returnToPlatform()
         }
+        return // Ne lance pas « Vérifier mon… » avant le troisième Retour.
+    }
+
+    // Laisse l'écran se stabiliser après le troisième Retour.
+    if (now - lastReturnAttempt < 600L) return
+
+    if (pkg == INSTAGRAM_PACKAGE) {
+        stopWithAlert("Toujours dans Instagram après trois retours")
+        return
+    }
+}
+
+if (pkg == INSTAGRAM_PACKAGE) {
+    if (linkClicked) handleInstagramProfile(root, now)
+    return
+}
+
 
         if (linkClicked) {
             if (pkg == sheetPkg && followConfirmed && has(root, "Vérifier mon")) {
