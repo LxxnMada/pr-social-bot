@@ -536,8 +536,6 @@ private fun returnToPlatform() {
     returnAttempts++
     if (returnAttempts % 2 == 1) {
         try {
-            note("Retour vers : $sheetPkg")
-
             val i = packageManager.getLaunchIntentForPackage(sheetPkg)
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -548,7 +546,6 @@ private fun returnToPlatform() {
         performGlobalAction(GLOBAL_ACTION_BACK)
     }
 }
-
     // ---------- Liste : choix des abonnements et actualisation ----------
 
     private fun onList(root: AccessibilityNodeInfo): Boolean =
