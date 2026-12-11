@@ -248,13 +248,27 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Boucle : lit l'écran et agit ----------
 
     private fun loop() {
-       if (running) {
-    val pct = cfg?.jitterPercent ?: 10
-    // Pendant que tu es sur Instagram, on lit l'écran 3 fois par seconde
-    val delay = if (linkClicked) 350L else base + jitter(base, pct)
-    handler.postDelayed({ loop() }, delay)
-                    }
-                        }
+    if (!running) return
+
+    config = BotConfigStore.load(this)
+    val cfg = config
+    val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
+
+    try {
+        tick()
+    } catch (e: Exception) {
+        debug("Erreur : ${e.message}")
+    }
+
+    if (running) {
+        val pct = cfg?.jitterPercent ?: 10
+
+        // Pendant que tu es sur Instagram, on lit l'écran 3 fois par seconde
+        val delay = if (linkClicked) 350L else base + jitter(base, pct)
+
+        handler.postDelayed({ loop() }, delay)
+    }
+}
 
     private fun tick() {
         val now = System.currentTimeMillis()
