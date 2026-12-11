@@ -56,6 +56,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastNote = ""
     private var lastNoteAt = 0L
     private var lastDebug = 0L
+    private var lastNextTaskClick = 0L
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
@@ -279,209 +280,218 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun tick() {
-        val now = System.currentTimeMillis()
+    
+private fun tick() {
+    val now = System.currentTimeMillis()
 
-        if (pausedUntil > now) return
-        if (pausedUntil > 0L) {
-            pausedUntil = 0L
-            lastProgress = now
-            BotState.status = "En cours"
-            note("▶ Reprise après la pause")
-        }
-
-        if (now - lastProgress > IDLE_MS) {
-            stopWithAlert("Aucune nouvelle tâche depuis 20 min")
-            return
-        }
-
-        val root = rootInActiveWindow ?: return
-        val pkg = root.packageName?.toString().orEmpty()
-        if (pkg.isEmpty() || pkg == packageName) return
-
-       if (linkClicked && pkg == INSTAGRAM_PACKAGE && isActionBlocked(root)) {
-    stopWithAlert("Instagram a affiché un blocage d'action")
-    return
-}
-
-// Le premier Retour est lancé par handleInstagramProfile().
-// On continue jusqu'à trois, même après avoir quitté Instagram.
-if (linkClicked && followConfirmed) {
-    if (returnAttempts < 3) {
-        if (pkg == INSTAGRAM_PACKAGE || pkg == sheetPkg) {
-            returnToPlatform()
-        }
-        return // Ne lance pas « Vérifier mon… » avant le troisième Retour.
+    if (pausedUntil > now) return
+    if (pausedUntil > 0L) {
+        pausedUntil = 0L
+        lastProgress = now
+        BotState.status = "En cours"
+        note("▶ Reprise après la pause")
     }
 
-    // Laisse l'écran se stabiliser après le troisième Retour.
-    if (now - lastReturnAttempt < 600L) return
-
-    if (pkg == INSTAGRAM_PACKAGE) {
-        stopWithAlert("Toujours dans Instagram après trois retours")
+    if (now - lastProgress > IDLE_MS) {
+        stopWithAlert("Aucune nouvelle tâche depuis 20 min")
         return
     }
-}
 
-if (pkg == INSTAGRAM_PACKAGE) {
-    if (linkClicked) handleInstagramProfile(root, now)
-    return
-}
+    val root = rootInActiveWindow ?: return
+    val pkg = root.packageName?.toString().orEmpty()
+    if (pkg.isEmpty() || pkg == packageName) return
 
+    if (linkClicked && pkg == INSTAGRAM_PACKAGE && isActionBlocked(root)) {
+        stopWithAlert("Instagram a affiché un blocage d'action")
+        return
+    }
 
-        if (linkClicked) {
-            if (pkg == sheetPkg && followConfirmed && has(root, "Vérifier mon")) {
-                // Vérifie que la feuille ouverte est toujours celle du profil suivi.
-                if (findProfileLink(root)?.second != expectedHandle) {
-                    stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
-                    return
-                }
-                if (clickText(root, "Vérifier mon")) recordVerification(now)
-            }
-            // Sans confirmation Instagram, aucun clic de vérification.
-            return
-        }
-
-        val title = sheetTitle(root)
-        if (title != null && !norm(title).contains("abonnement sur instagram")) {
-            if (has(root, "Oui, annuler")) {
-                if (now - lastCancel > 1500) {
-                    lastCancel = now
-                    note("Autre réseau ($title) : annulation confirmée")
-                    clickText(root, "Oui, annuler")
-                }
-            } else if (has(root, "Vérifier mon") && has(root, "Annuler la tâche")) {
-                if (now - lastCancel > 1500) {
-                    lastCancel = now
-                    note("Autre réseau ($title) : annulation de la tâche")
-                    clickText(root, "Annuler la tâche")
-                }
-            } else {
-                note("Autre réseau ($title) : fenêtre fermée")
-                closeSheet(root)
+    // Le premier Retour est lancé par handleInstagramProfile().
+    // On continue jusqu'à trois, même après avoir quitté Instagram.
+    if (linkClicked && followConfirmed) {
+        if (returnAttempts < 3) {
+            if (pkg == INSTAGRAM_PACKAGE || pkg == sheetPkg) {
+                returnToPlatform()
             }
             return
         }
 
-        if (has(root, "déjà pris cette tâche")) {
-            note("Tâche déjà prise, ignorée")
-            rememberHandle(root)
-            closeSheet(root)
+        // Laisse l'écran se stabiliser après le troisième Retour.
+        if (now - lastReturnAttempt < 600L) return
+
+        if (pkg == INSTAGRAM_PACKAGE) {
+            stopWithAlert("Toujours dans Instagram après trois retours")
             return
         }
+    }
 
-        if (has(root, "Impossible de commencer")) {
-            if (now - lastRetry > 2500) {
-                lastRetry = now
-                retryCount++
-                if (retryCount > 3) {
-                    note("Échec de démarrage répété, tâche abandonnée")
-                    rememberHandle(root)
-                    retryCount = 0
-                    closeSheet(root)
-                } else {
-                    note("Réessayer (essai $retryCount)")
-                    clickText(root, "Réessayer")
-                }
-            }
-            return
-        }
-        retryCount = 0
+    if (pkg == INSTAGRAM_PACKAGE) {
+        if (linkClicked) handleInstagramProfile(root, now)
+        return
+    }
 
-        if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
-            rememberHandle(root)
-
-            if (has(root, "n'est plus active") || cancelTries > 6) {
-                cancelTries = 0
-                closeSheet(root)
-            } else if (has(root, "Oui, annuler")) {
-                if (now - lastCancel > 1500) {
-                    lastCancel = now
-                    cancelTries++
-                    note("Annulation confirmée (Oui, annuler)")
-                    clickText(root, "Oui, annuler")
-                }
-            } else if (has(root, "Annuler la tâche")) {
-                if (now - lastCancel > 1500) {
-                    lastCancel = now
-                    cancelTries++
-                    note("Tâche avec capture : Annuler la tâche")
-                    clickText(root, "Annuler la tâche")
-                }
-            } else {
-                closeSheet(root)
-            }
-            return
-        }
-        cancelTries = 0
-
-        if (!has(root, "Vérifier mon") &&
-            (has(root, "Copiez le commentaire") ||
-                has(root, "aimez-la") ||
-                has(root, "collez le commentaire"))
-        ) {
-            closeSheet(root)
-            return
-        }
-
-        if (has(root, "places sont prises")) {
-            note("Tâche complète, suivante")
-            clickText(root, "Tâche suivante")
-            return
-        }
-
-        if (has(root, "autre tâche en cours")) {
-            note("Ouverture de l'autre tâche en cours")
-            clickText(root, "Ouvrir l'autre tâche")
-            return
-        }
-
-        if (has(root, "Vérifier mon") && has(root, "instagram.com")) {
-            val link = findProfileLink(root)
-            if (link == null) {
-                stopWithAlert("Impossible d'identifier un seul profil dans le lien Instagram")
+    if (linkClicked) {
+        if (pkg == sheetPkg && followConfirmed && has(root, "Vérifier mon")) {
+            // Vérifie que la feuille ouverte est toujours celle du profil suivi.
+            if (findProfileLink(root)?.second != expectedHandle) {
+                stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
                 return
             }
 
-            val (linkNode, handle) = link
-            val reward = findReward(root)
-            if (clickNode(linkNode)) {
-                resetFollowState()
-                currentReward = reward
-                expectedHandle = handle
-                sheetPkg = pkg
-                linkClicked = true
-                lastProgress = now
-                note("Lien du profil @$handle ouvert")
-            }
-            return
+            if (clickText(root, "Vérifier mon")) recordVerification(now)
         }
 
-        if (has(root, "Tâche suivante")) {
-            clickText(root, "Tâche suivante")
-            return
-        }
-
-        if (has(root, "Commencer")) {
-            note("Commencer cliqué")
-            clickText(root, "Commencer")
-            return
-        }
-
-        if (has(root, "Tâche en cours") && has(root, "Continuer")) {
-            note("Reprise de la tâche en cours")
-            clickText(root, "Continuer")
-            return
-        }
-
-        if (openNextSubscription(root)) {
-            lastProgress = now
-            note("Tâche d'abonnement ouverte")
-            return
-        }
-
-        if (onList(root)) refreshList()
+        // Sans confirmation Instagram, aucun clic de vérification.
+        return
     }
+
+    val title = sheetTitle(root)
+    if (title != null && !norm(title).contains("abonnement sur instagram")) {
+        if (has(root, "Oui, annuler")) {
+            if (now - lastCancel > 1500) {
+                lastCancel = now
+                note("Autre réseau ($title) : annulation confirmée")
+                clickText(root, "Oui, annuler")
+            }
+        } else if (has(root, "Vérifier mon") && has(root, "Annuler la tâche")) {
+            if (now - lastCancel > 1500) {
+                lastCancel = now
+                note("Autre réseau ($title) : annulation de la tâche")
+                clickText(root, "Annuler la tâche")
+            }
+        } else {
+            note("Autre réseau ($title) : fenêtre fermée")
+            closeSheet(root)
+        }
+        return
+    }
+
+    if (has(root, "déjà pris cette tâche")) {
+        note("Tâche déjà prise, ignorée")
+        rememberHandle(root)
+        closeSheet(root)
+        return
+    }
+
+    if (has(root, "Impossible de commencer")) {
+        if (now - lastRetry > 2500) {
+            lastRetry = now
+            retryCount++
+
+            if (retryCount > 3) {
+                note("Échec de démarrage répété, tâche abandonnée")
+                rememberHandle(root)
+                retryCount = 0
+                closeSheet(root)
+            } else {
+                note("Réessayer (essai $retryCount)")
+                clickText(root, "Réessayer")
+            }
+        }
+        return
+    }
+
+    retryCount = 0
+
+    if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
+        rememberHandle(root)
+
+        if (has(root, "n'est plus active") || cancelTries > 6) {
+            cancelTries = 0
+            closeSheet(root)
+        } else if (has(root, "Oui, annuler")) {
+            if (now - lastCancel > 1500) {
+                lastCancel = now
+                cancelTries++
+                note("Annulation confirmée (Oui, annuler)")
+                clickText(root, "Oui, annuler")
+            }
+        } else if (has(root, "Annuler la tâche")) {
+            if (now - lastCancel > 1500) {
+                lastCancel = now
+                cancelTries++
+                note("Tâche avec capture : Annuler la tâche")
+                clickText(root, "Annuler la tâche")
+            }
+        } else {
+            closeSheet(root)
+        }
+        return
+    }
+
+    cancelTries = 0
+
+    if (!has(root, "Vérifier mon") &&
+        (has(root, "Copiez le commentaire") ||
+            has(root, "aimez-la") ||
+            has(root, "collez le commentaire"))
+    ) {
+        closeSheet(root)
+        return
+    }
+
+    // Tâche terminée : tente le bouton suivant.
+    if (has(root, "places sont prises")) {
+        note("Tâche complète, suivante")
+        clickNextTask(root)
+        return
+    }
+
+    if (has(root, "autre tâche en cours")) {
+        note("Ouverture de l'autre tâche en cours")
+        clickText(root, "Ouvrir l'autre tâche")
+        return
+    }
+
+    if (has(root, "Vérifier mon") && has(root, "instagram.com")) {
+        val link = findProfileLink(root)
+        if (link == null) {
+            stopWithAlert("Impossible d'identifier un seul profil dans le lien Instagram")
+            return
+        }
+
+        val (linkNode, handle) = link
+        val reward = findReward(root)
+
+        if (clickNode(linkNode)) {
+            resetFollowState()
+            currentReward = reward
+            expectedHandle = handle
+            sheetPkg = pkg
+            linkClicked = true
+            lastProgress = now
+            note("Lien du profil @$handle ouvert")
+        }
+        return
+    }
+
+    // Bouton suivant : même méthode de clic renforcée.
+    if (has(root, "Tâche suivante")) {
+        clickNextTask(root)
+        return
+    }
+
+    if (has(root, "Commencer")) {
+        note("Commencer cliqué")
+        clickText(root, "Commencer")
+        return
+    }
+
+    if (has(root, "Tâche en cours") && has(root, "Continuer")) {
+        note("Reprise de la tâche en cours")
+        clickText(root, "Continuer")
+        return
+    }
+
+    if (openNextSubscription(root)) {
+        lastProgress = now
+        note("Tâche d'abonnement ouverte")
+        return
+    }
+
+    if (onList(root)) refreshList()
+}
+
 
     private fun recordVerification(now: Long) {
         resetFollowState()
@@ -887,7 +897,75 @@ if (pkg == INSTAGRAM_PACKAGE) {
         } catch (_: Exception) {
             false
         }
+private fun clickNextTask(root: AccessibilityNodeInfo): Boolean {
+    val now = System.currentTimeMillis()
 
+    // Évite de multiplier les clics trop rapidement.
+    if (now - lastNextTaskClick < 1500L) return false
+
+    val nodes = mutableListOf<AccessibilityNodeInfo>()
+
+    try {
+        findAll(root, "Tâche suivante", nodes)
+    } catch (_: Exception) {
+        return false
+    }
+
+    val node = nodes.firstOrNull {
+        it.isVisibleToUser && it.isEnabled
+    } ?: run {
+        note("Bouton Tâche suivante introuvable")
+        return false
+    }
+
+    lastNextTaskClick = now
+
+    var current: AccessibilityNodeInfo? = node
+    var fallbackBounds: Rect? = null
+    var depth = 0
+
+    // Recherche le parent cliquable le plus proche.
+    while (current != null && depth < 8) {
+        if (current.isVisibleToUser && current.isEnabled) {
+            val bounds = Rect()
+            current.getBoundsInScreen(bounds)
+
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                if (current.isClickable) {
+                    if (fallbackBounds == null) {
+                        fallbackBounds = Rect(bounds)
+                    }
+
+                    if (current.performAction(
+                            AccessibilityNodeInfo.ACTION_CLICK
+                        )
+                    ) {
+                        note("Tâche suivante : clic envoyé")
+                        return true
+                    }
+                }
+            }
+        }
+
+        current = current.parent
+        depth++
+    }
+
+    // Si ACTION_CLICK échoue, tente un clic tactile.
+    val bounds = fallbackBounds ?: Rect().also {
+        node.getBoundsInScreen(it)
+    }
+
+    if (bounds.width() > 0 && bounds.height() > 0) {
+        if (tap(bounds.exactCenterX(), bounds.exactCenterY())) {
+            note("Tâche suivante : clic tactile envoyé")
+            return true
+        }
+    }
+
+    note("Échec du clic sur Tâche suivante")
+    return false
+}
     private fun clickText(root: AccessibilityNodeInfo, text: String): Boolean {
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         try {
