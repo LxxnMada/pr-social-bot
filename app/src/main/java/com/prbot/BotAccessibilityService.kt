@@ -536,7 +536,9 @@ private fun returnToPlatform() {
     returnAttempts++
     if (returnAttempts % 2 == 1) {
         try {
-            val i = packageManager.getLaunchIntentForPackage(packageName)
+            note("Retour vers : $sheetPkg")
+
+            val i = packageManager.getLaunchIntentForPackage(sheetPkg)
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(i)
