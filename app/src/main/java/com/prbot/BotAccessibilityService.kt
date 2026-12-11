@@ -8,8 +8,11 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -37,10 +40,9 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
 
-    // Tâches déjà prises / avec capture (à ignorer) et actualisation
-    private val skipped = mutableSetOf<String>()
+    // Actualisation
     private var lastRefresh = 0L
-    private var refreshGap = REFRESH_MS
+    private var refreshGap = 6000L
     private var lastClose = 0L
 
     // Erreurs de démarrage et annulations
@@ -48,6 +50,16 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastRetry = 0L
     private var cancelTries = 0
     private var lastCancel = 0L
+
+    // Gains, pauses de sécurité, inactivité
+    private var currentReward = 0.0
+    private var verifiedSinceBreak = 0
+    private var pausedUntil = 0L
+    private var lastProgress = 0L
+
+    // Journal (anti-doublons)
+    private var lastNote = ""
+    private var lastNoteAt = 0L
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
@@ -61,34 +73,76 @@ class BotAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        BotState.load(this)
         config = BotConfigStore.load(this)
         showBubble()
     }
 
     fun startBot() {
         if (running) return
+        BotState.load(this)
         running = true
         cycleCount = 0
         linkClicked = false
         leftApp = false
         retryCount = 0
         cancelTries = 0
-        skipped.clear()
+        verifiedSinceBreak = 0
+        pausedUntil = 0L
+        currentReward = 0.0
+        lastProgress = System.currentTimeMillis()
         config = BotConfigStore.load(this)
+        BotState.resetSession()
+        BotState.status = "En cours"
+        BotState.log("▶ Démarrage")
         loop()
     }
 
-    fun stopBot() {
+    fun stopBot(reason: String = "Arrêté") {
+        if (running) {
+            BotState.log("■ $reason")
+        }
         running = false
+        pausedUntil = 0L
+        BotState.endTime = System.currentTimeMillis()
+        BotState.status = reason
         handler.removeCallbacksAndMessages(null)
         handler.post(bubbleTick)
     }
 
     val isRunning: Boolean get() = running
-    val cycles: Int get() = cycleCount
-    val taskIndex: Int get() = 0
-    val maxCycles: Int get() = config?.maxCycles ?: 0
-    val taskTotal: Int get() = 1
+    val pausedUntilMs: Long get() = pausedUntil
+
+    // ---------- Journal et alertes ----------
+
+    private fun note(msg: String) {
+        val n = System.currentTimeMillis()
+        if (msg == lastNote && n - lastNoteAt < 8000) return
+        lastNote = msg
+        lastNoteAt = n
+        BotState.log(msg)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun alert(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        if (config?.vibrate == true) {
+            try {
+                val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
+                val pattern = longArrayOf(0, 300, 150, 300, 150, 600)
+                if (Build.VERSION.SDK_INT >= 26) {
+                    v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    v.vibrate(pattern, -1)
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun stopWithAlert(reason: String) {
+        alert(reason)
+        stopBot(reason)
+    }
 
     // ---------- Bulle flottante ----------
 
@@ -103,6 +157,7 @@ class BotAccessibilityService : AccessibilityService() {
             textSize = 22f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            includeFontPadding = false
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0xFFFF6A1A.toInt())
@@ -167,10 +222,18 @@ class BotAccessibilityService : AccessibilityService() {
     private fun refreshBubble() {
         val tv = bubble ?: return
         val bg = tv.background as? GradientDrawable
-        if (running) {
-            tv.text = "■"
+        val now = System.currentTimeMillis()
+        if (running && pausedUntil > now) {
+            val s = ((pausedUntil - now) / 1000).toInt()
+            tv.textSize = 13f
+            tv.text = "⏸\n" + (s / 60) + ":" + String.format("%02d", s % 60)
+            bg?.setColor(0xFF1976D2.toInt())
+        } else if (running) {
+            tv.textSize = 14f
+            tv.text = "■\n" + BotState.verified
             bg?.setColor(0xFFD32F2F.toInt())
         } else {
+            tv.textSize = 22f
             tv.text = "▶"
             bg?.setColor(0xFFFF6A1A.toInt())
         }
@@ -186,6 +249,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun loop() {
         if (!running) return
+        config = BotConfigStore.load(this)
         val cfg = config
         val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
         try { tick() } catch (e: Exception) { debug("Erreur : ${e.message}") }
@@ -196,20 +260,47 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun tick() {
+        val now = System.currentTimeMillis()
+
+        // Pause de sécurité
+        if (pausedUntil > now) return
+        if (pausedUntil > 0L) {
+            pausedUntil = 0L
+            lastProgress = now
+            BotState.status = "En cours"
+            note("▶ Reprise après la pause")
+        }
+
+        // Plus de tâches disponibles depuis longtemps
+        if (now - lastProgress > IDLE_MS) {
+            stopWithAlert("Aucune nouvelle tâche depuis 20 min")
+            return
+        }
+
         val root = rootInActiveWindow ?: return
 
         val pkg = root.packageName?.toString() ?: ""
         if (pkg == packageName) return // on est dans PR Bot
 
+        // Blocage d'action Instagram -> arrêt immédiat
+        if (pkg.contains("instagram") && isActionBlocked(root)) {
+            stopWithAlert("Instagram a affiché un blocage d'action")
+            return
+        }
+
         // Tu es dans Instagram : dès que tu as suivi, on revient sur la plateforme
         if (linkClicked && sheetPkg.isNotEmpty() && pkg != sheetPkg) {
             leftApp = true
-            if (hasFollowedButton(root)) returnToPlatform()
+            if (hasFollowedButton(root)) {
+                note("Suivi détecté, retour sur PR.Social")
+                returnToPlatform()
+            }
             return
         }
 
         // 1. Tâche déjà prise -> on la mémorise, on ferme la fenêtre
         if (has(root, "déjà pris cette tâche")) {
+            note("Tâche déjà prise, ignorée")
             rememberHandle(root)
             closeSheet(root)
             return
@@ -217,15 +308,16 @@ class BotAccessibilityService : AccessibilityService() {
 
         // 2. Erreur de démarrage (connexion instable) -> Réessayer
         if (has(root, "Impossible de commencer")) {
-            val now = System.currentTimeMillis()
             if (now - lastRetry > 2500) {
                 lastRetry = now
                 retryCount++
                 if (retryCount > 3) {
+                    note("Échec de démarrage répété, tâche abandonnée")
                     rememberHandle(root)
                     retryCount = 0
                     closeSheet(root)
                 } else {
+                    note("Réessayer (essai $retryCount)")
                     clickText(root, "Réessayer")
                 }
             }
@@ -235,12 +327,12 @@ class BotAccessibilityService : AccessibilityService() {
 
         // 3. Tâche avec capture d'écran, ou annulée/inactive -> on l'ignore et on passe
         if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
+            note("Tâche avec capture ou inactive, ignorée")
             rememberHandle(root)
             linkClicked = false
             leftApp = false
             val inactive = has(root, "n'est plus active")
             if (!inactive && has(root, "Annuler la tâche") && cancelTries < 2) {
-                val now = System.currentTimeMillis()
                 if (now - lastCancel > 2000) {
                     lastCancel = now
                     cancelTries++
@@ -263,6 +355,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         // 5. Tâche complète -> suivante
         if (has(root, "places sont prises")) {
+            note("Tâche complète, suivante")
             linkClicked = false
             leftApp = false
             clickText(root, "Tâche suivante")
@@ -271,6 +364,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         // 6. Une autre tâche est en cours -> on l'ouvre
         if (has(root, "autre tâche en cours")) {
+            note("Ouverture de l'autre tâche en cours")
             linkClicked = false
             leftApp = false
             clickText(root, "Ouvrir l'autre tâche")
@@ -279,27 +373,46 @@ class BotAccessibilityService : AccessibilityService() {
 
         // 7. Lien du profil (feuille « En cours »)
         if (!linkClicked && has(root, "Vérifier mon") && has(root, "instagram.com")) {
+            val reward = findReward(root)
             if (clickText(root, "instagram.com")) {
+                currentReward = reward
                 linkClicked = true
-                linkClickedAt = System.currentTimeMillis()
+                linkClickedAt = now
                 sheetPkg = pkg
                 leftApp = false
                 returnAttempts = 0
+                lastProgress = now
+                note("Lien du profil ouvert")
             }
             return
         }
 
         // 8. Retour sur la plateforme -> Vérifier
         if (linkClicked && has(root, "Vérifier mon")) {
-            val waited = System.currentTimeMillis() - linkClickedAt
+            val waited = now - linkClickedAt
             if (leftApp || waited > 30000) {
                 if (clickText(root, "Vérifier mon")) {
                     linkClicked = false
                     leftApp = false
                     cycleCount++
-                    val max = config?.maxCycles ?: 0
+                    BotState.verified++
+                    BotState.earned += currentReward
+                    note("Vérification envoyée (+" + String.format("%.4f", currentReward) + " \$)")
+                    currentReward = 0.0
+                    verifiedSinceBreak++
+                    lastProgress = now
+
+                    val cfg = config
+                    val max = cfg?.maxCycles ?: 0
+                    val every = cfg?.pauseEveryTasks ?: 0
                     if (max > 0 && cycleCount >= max) {
-                        handler.postDelayed({ stopBot() }, 2500)
+                        handler.postDelayed({ stopBot("Cycles terminés") }, 2500)
+                    } else if (every > 0 && verifiedSinceBreak >= every) {
+                        val minutes = (cfg?.pauseMinutes ?: 3).coerceIn(1, 15)
+                        verifiedSinceBreak = 0
+                        pausedUntil = now + minutes * 60_000L
+                        BotState.status = "Pause de sécurité"
+                        BotState.log("⏸ Pause de sécurité : $minutes min")
                     }
                 }
             }
@@ -314,12 +427,14 @@ class BotAccessibilityService : AccessibilityService() {
 
         // 10. Feuille d'une tâche libre -> Commencer
         if (has(root, "Commencer")) {
+            note("Commencer cliqué")
             clickText(root, "Commencer")
             return
         }
 
         // 11. Liste avec bandeau « Tâche en cours » -> Continuer
         if (has(root, "Tâche en cours") && has(root, "Continuer")) {
+            note("Reprise de la tâche en cours")
             linkClicked = false
             leftApp = false
             clickText(root, "Continuer")
@@ -327,8 +442,51 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // 12. Liste : première tâche Abonnement Instagram non ignorée, sinon actualiser
-        if (openNextSubscription(root)) return
+        if (openNextSubscription(root)) {
+            lastProgress = now
+            note("Tâche d'abonnement ouverte")
+            return
+        }
         if (onList(root)) refreshList()
+    }
+
+    // ---------- Blocage d'action Instagram ----------
+
+    private val blockTexts = listOf(
+        "action bloquée", "action blocked", "réessayez plus tard", "try again later",
+        "limitons certaines activités", "we limit how often"
+    )
+
+    private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
+        blockTexts.any { has(root, it) }
+
+    // ---------- Gains ----------
+
+    private fun collectRewards(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, Double>>) {
+        if (n == null) return
+        val t = n.text?.toString()?.trim() ?: ""
+        val m = Regex("^\\$\\s?(\\d+(?:[.,]\\d+)?)$").find(t)
+        if (m != null) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val v = m.groupValues[1].replace(',', '.').toDoubleOrNull()
+            if (v != null) out.add(Pair(r.top, v))
+        }
+        for (i in 0 until n.childCount) collectRewards(n.getChild(i), out)
+    }
+
+    // La récompense est le montant juste sous le libellé RÉCOMPENSE
+    private fun findReward(root: AccessibilityNodeInfo): Double {
+        return try {
+            val anchors = mutableListOf<AccessibilityNodeInfo>()
+            findAll(root, "récompense", anchors)
+            val a = anchors.firstOrNull() ?: return 0.0
+            val ar = Rect()
+            a.getBoundsInScreen(ar)
+            val l = mutableListOf<Pair<Int, Double>>()
+            collectRewards(root, l)
+            l.filter { it.first >= ar.top }.minByOrNull { it.first }?.second ?: 0.0
+        } catch (e: Exception) { 0.0 }
     }
 
     // ---------- Détection de ton suivi et retour ----------
@@ -375,7 +533,7 @@ class BotAccessibilityService : AccessibilityService() {
         try { findAll(root, "Abonnement sur Instagram", l) } catch (e: Exception) { return false }
         for (n in l) {
             val txt = norm(rowText(rowOf(n)))
-            if (skipped.any { txt.contains(norm(it)) }) continue
+            if (BotState.isSkipped(txt)) continue
             if (clickNode(n)) return true
         }
         return false
@@ -413,7 +571,8 @@ class BotAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastRefresh < refreshGap) return
         lastRefresh = now
-        refreshGap = REFRESH_MS + Random.nextLong(0, 2000)
+        val cfgMs = (config?.refreshMs ?: 6000L).let { if (it < 3000L) 6000L else it.coerceAtMost(60000L) }
+        refreshGap = cfgMs + Random.nextLong(0, 2000)
         val d = resources.displayMetrics
         val x = d.widthPixels / 2f
         val path = Path().apply {
@@ -449,7 +608,7 @@ class BotAccessibilityService : AccessibilityService() {
         val hs = mutableListOf<Pair<Int, String>>()
         collectHandles(root, hs)
         val h = hs.filter { it.first < ar.top }.maxByOrNull { it.first } ?: return
-        skipped.add(h.second)
+        BotState.skip(h.second, this)
     }
 
     // La croix est ~155 px (écran 1080 px) au-dessus du libellé RÉCOMPENSE, à droite
@@ -550,7 +709,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val REFRESH_MS = 6000L
+        private const val IDLE_MS = 20 * 60_000L
         var instance: BotAccessibilityService? = null
             private set
     }
