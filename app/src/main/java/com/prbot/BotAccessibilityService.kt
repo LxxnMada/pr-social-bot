@@ -670,6 +670,7 @@ private fun tick() {
             }
         }
         }
+}
 
     private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) {
