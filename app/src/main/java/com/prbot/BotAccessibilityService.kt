@@ -637,7 +637,7 @@ private fun tick() {
         return false
     }
 
-    private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
+        private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
         val handle = expectedHandle ?: return
         val result = findProfileAction(root, handle)
         if (result == null) {
@@ -650,42 +650,48 @@ private fun tick() {
             matchesLabel(action, requestedLabels) -> {
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
             }
+
             matchesLabel(action, followedLabels) -> {
-    if (screenshotRequired && !followConfirmed) {
-        if (screenshotPending) return
+                if (screenshotRequired && !followConfirmed) {
+                    if (screenshotPending) return
 
-        screenshotPending = true
-        val session = screenshotSession
+                    screenshotPending = true
+                    val session = screenshotSession
 
-        captureInstagramWindow(root.windowId) { saved ->
-            // Ignore le résultat si le bot a été arrêté ou redémarré.
-            if (!running || session != screenshotSession) {
-                return@captureInstagramWindow
+                    captureInstagramWindow(root.windowId) { saved ->
+                        // Ignore le résultat si le bot a été arrêté ou redémarré.
+                        if (!running || session != screenshotSession) {
+                            return@captureInstagramWindow
+                        }
+
+                        screenshotPending = false
+                        if (!saved) {
+                            stopWithAlert("Capture impossible : fais-la manuellement")
+                            return@captureInstagramWindow
+                        }
+
+                        followConfirmed = true
+                        lastProgress = System.currentTimeMillis()
+                        // La tâche demande une pièce jointe : ne pas la vérifier sans image.
+                        stopWithAlert("Capture enregistrée. Reviens sur PR.Social et joins-la.")
+                    }
+                    return
+                }
+
+                if (!followConfirmed) {
+                    followConfirmed = true
+                    lastProgress = now
+                    note("Abonnement à @$handle détecté, retour sur PR.Social")
+                }
             }
-
-            screenshotPending = false
-            if (!saved) {
-                stopWithAlert("Capture impossible : fais-la manuellement")
-                return@captureInstagramWindow
-            }
-
-            followConfirmed = true
-            lastProgress = System.currentTimeMillis()
-            // La tâche demande une pièce jointe : ne pas la vérifier sans image.
-            stopWithAlert("Capture enregistrée. Reviens sur PR.Social et joins-la.")
         }
-        return
     }
 
-    if (!followConfirmed) {
-        followConfirmed = true
-        lastProgress = now
-        note("Abonnement à @$handle détecté, retour sur PR.Social")
-    }private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
-    if (Build.VERSION.SDK_INT < 30) {
-        done(false)
-        return
-    }
+    private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            done(false)
+            return
+        }
 
     val overlay = bubble
     val previousVisibility = overlay?.visibility
