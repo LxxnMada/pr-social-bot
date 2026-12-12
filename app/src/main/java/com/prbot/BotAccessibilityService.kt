@@ -635,22 +635,20 @@ private fun tick() {
         }
         return false
     }
-
-        private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
+    private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
         val handle = expectedHandle ?: return
         val result = findProfileAction(root, handle)
         if (result == null) {
-            note("En-tête de @$handle non reconnu ou bouton ambigu : aucun clic")
+            note("Profil @$handle non reconnu : en attente de ton suivi")
             return
         }
-        val (header, action) = result
+        val action = result.second
 
         when {
             matchesLabel(action, requestedLabels) -> {
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
             }
-
-        matchesLabel(action, followedLabels) -> {
+            matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
@@ -658,8 +656,8 @@ private fun tick() {
                 }
                 returnToPlatform()
             }
-            
-            !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
+        }
+         !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
                 followAttempted = true
                 if (clickProfileAction(action, header)) {
                     note("Clic sur Suivre envoyé pour @$handle")
@@ -667,8 +665,7 @@ private fun tick() {
                     note("Bouton Suivre non cliquable : appuie manuellement sur le profil")
                 }
             }
-        
-        }
+    }
 
     private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) {
