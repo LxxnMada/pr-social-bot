@@ -80,7 +80,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun resetFollowState() {
-       screenshotRequired = has(root, "Ajoutez une capture")
+       screenshotRequired = has(rootNode, "Ajoutez une capture")
        screenshotRequired = false
        screenshotPending = false
        screenshotSession++
