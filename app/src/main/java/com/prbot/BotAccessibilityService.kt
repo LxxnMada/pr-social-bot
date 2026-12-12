@@ -15,6 +15,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -30,15 +31,15 @@ class BotAccessibilityService : AccessibilityService() {
     private var cycleCount = 0
     private var config: BotConfig? = null
 
+    // Tâche en cours (suivi et capture faits par toi)
     private var linkClicked = false
+    private var linkClickedAt = 0L
     private var sheetPkg = ""
     private var expectedHandle: String? = null
-    private var followAttempted = false
     private var followConfirmed = false
     private var screenshotRequired = false
-    private var screenshotPending = false
-    private var screenshotSession = 0L
-    
+    private var abandoning = false
+    @Volatile private var onInstagramTask = false
 
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
@@ -51,6 +52,10 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastRetry = 0L
     private var cancelTries = 0
     private var lastCancel = 0L
+    private var lastSubmit = 0L
+
+    private var nextTries = 0
+    private var lastNextClick = 0L
 
     private var currentReward = 0.0
     private var verifiedSinceBreak = 0
@@ -60,14 +65,13 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastNote = ""
     private var lastNoteAt = 0L
     private var lastDebug = 0L
-    private var lastNextTaskClick = 0L
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
     private val bubbleTick = object : Runnable {
         override fun run() {
             refreshBubble()
-            handler.postDelayed(this, 500)
+            handler.postDelayed(this, 300)
         }
     }
 
@@ -80,14 +84,13 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun resetFollowState() {
-       screenshotRequired = false
-       screenshotPending = false
-       screenshotSession++
         linkClicked = false
+        linkClickedAt = 0L
         sheetPkg = ""
         expectedHandle = null
-        followAttempted = false
         followConfirmed = false
+        screenshotRequired = false
+        onInstagramTask = false
         lastReturnAttempt = 0L
         returnAttempts = 0
     }
@@ -98,8 +101,10 @@ class BotAccessibilityService : AccessibilityService() {
         running = true
         cycleCount = 0
         resetFollowState()
+        abandoning = false
         retryCount = 0
         cancelTries = 0
+        nextTries = 0
         verifiedSinceBreak = 0
         pausedUntil = 0L
         currentReward = 0.0
@@ -114,6 +119,7 @@ class BotAccessibilityService : AccessibilityService() {
     fun stopBot(reason: String = "Arrêté") {
         if (running) BotState.log("■ $reason")
         running = false
+        onInstagramTask = false
         pausedUntil = 0L
         BotState.endTime = System.currentTimeMillis()
         BotState.status = reason
@@ -123,6 +129,8 @@ class BotAccessibilityService : AccessibilityService() {
 
     val isRunning: Boolean get() = running
     val pausedUntilMs: Long get() = pausedUntil
+
+    // ---------- Journal et alertes ----------
 
     private fun note(msg: String) {
         val now = System.currentTimeMillis()
@@ -136,7 +144,6 @@ class BotAccessibilityService : AccessibilityService() {
     private fun alert(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         if (config?.vibrate != true) return
-
         try {
             val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
             val pattern = longArrayOf(0, 300, 150, 300, 150, 600)
@@ -151,6 +158,13 @@ class BotAccessibilityService : AccessibilityService() {
     private fun stopWithAlert(reason: String) {
         alert(reason)
         stopBot(reason)
+    }
+
+    private fun debug(msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastDebug < 3000) return
+        lastDebug = now
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
     // ---------- Bulle flottante ----------
@@ -237,6 +251,9 @@ class BotAccessibilityService : AccessibilityService() {
         val bg = tv.background as? GradientDrawable
         val now = System.currentTimeMillis()
 
+        // Masquée pendant que tu es sur Instagram (pour ne pas apparaître sur ta capture)
+        tv.visibility = if (running && onInstagramTask) View.INVISIBLE else View.VISIBLE
+
         when {
             running && pausedUntil > now -> {
                 val seconds = ((pausedUntil - now) / 1000).toInt()
@@ -287,225 +304,232 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
-    
-private fun tick() {
-    val now = System.currentTimeMillis()
+    private fun tick() {
+        val now = System.currentTimeMillis()
 
-    if (pausedUntil > now) return
-    if (pausedUntil > 0L) {
-        pausedUntil = 0L
-        lastProgress = now
-        BotState.status = "En cours"
-        note("▶ Reprise après la pause")
-    }
+        if (pausedUntil > now) return
+        if (pausedUntil > 0L) {
+            pausedUntil = 0L
+            lastProgress = now
+            BotState.status = "En cours"
+            note("▶ Reprise après la pause")
+        }
 
-    if (now - lastProgress > IDLE_MS) {
-        stopWithAlert("Aucune nouvelle tâche depuis 20 min")
-        return
-    }
+        if (now - lastProgress > IDLE_MS) {
+            stopWithAlert("Aucune nouvelle tâche depuis 20 min")
+            return
+        }
 
-    val root = rootInActiveWindow ?: return
-    val pkg = root.packageName?.toString().orEmpty()
-    if (pkg.isEmpty() || pkg == packageName) return
+        val root = rootInActiveWindow ?: return
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isEmpty() || pkg == packageName) return
 
-    if (linkClicked && pkg == INSTAGRAM_PACKAGE && isActionBlocked(root)) {
-        stopWithAlert("Instagram a affiché un blocage d'action")
-        return
-    }
+        // La bulle est masquée seulement sur Instagram pendant une tâche
+        onInstagramTask = linkClicked && pkg == INSTAGRAM_PACKAGE
 
-    // Le premier Retour est lancé par handleInstagramProfile().
-    // On continue jusqu'à trois, même après avoir quitté Instagram.
-    if (linkClicked && followConfirmed) {
-        if (returnAttempts < 3) {
-            if (pkg == INSTAGRAM_PACKAGE || pkg == sheetPkg) {
-                returnToPlatform()
+        if (pkg == INSTAGRAM_PACKAGE && linkClicked && isActionBlocked(root)) {
+            stopWithAlert("Instagram a affiché un blocage d'action")
+            return
+        }
+
+        // Délai de secours si le suivi n'est pas détecté
+        val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
+        if (linkClicked && now - linkClickedAt > limit) {
+            note("Tâche non terminée dans le délai : abandon")
+            expectedHandle?.let { BotState.skip("@$it", this) }
+            resetFollowState()
+            abandoning = true
+            if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
+        // Sur Instagram : le suivi (et la capture) restent manuels
+        if (pkg == INSTAGRAM_PACKAGE) {
+            if (linkClicked) {
+                if (screenshotRequired) {
+                    // Pas de retour automatique : tu prends ta capture, puis tu reviens toi-même
+                    handleInstagramProfile(root, now)
+                } else if (followConfirmed) {
+                    returnToPlatform()
+                } else {
+                    handleInstagramProfile(root, now)
+                }
             }
             return
         }
 
-        // Laisse l'écran se stabiliser après le troisième Retour.
-        if (now - lastReturnAttempt < 600L) return
-
-        if (pkg == INSTAGRAM_PACKAGE) {
-            stopWithAlert("Toujours dans Instagram après trois retours")
+        // Sur PR.Social avec une tâche suivie
+        if (linkClicked) {
+            if (pkg == sheetPkg) {
+                if (screenshotRequired) {
+                    submitScreenshotTask(root, now)
+                } else if (followConfirmed && has(root, "Vérifier mon")) {
+                    if (findProfileLink(root)?.second != expectedHandle) {
+                        stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
+                        return
+                    }
+                    if (clickText(root, "Vérifier mon")) recordVerification(now)
+                }
+            }
             return
         }
-    }
 
-    if (pkg == INSTAGRAM_PACKAGE) {
-        if (linkClicked) handleInstagramProfile(root, now)
-        return
-    }
+        // Abandon : annulation avec confirmation
+        if (abandoning) {
+            if (has(root, "Oui, annuler")) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    clickText(root, "Oui, annuler")
+                }
+            } else if (has(root, "Annuler la tâche")) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    clickText(root, "Annuler la tâche")
+                }
+            } else {
+                abandoning = false
+            }
+            return
+        }
 
-    if (linkClicked) {
-        if (pkg == sheetPkg && followConfirmed && has(root, "Vérifier mon")) {
-            // Vérifie que la feuille ouverte est toujours celle du profil suivi.
-            if (findProfileLink(root)?.second != expectedHandle) {
-                stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
+        // Titre : uniquement « Abonnement sur Instagram »
+        val title = sheetTitle(root)
+        if (title != null && !norm(title).contains("abonnement sur instagram")) {
+            if (has(root, "Oui, annuler")) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    note("Autre réseau ($title) : annulation confirmée")
+                    clickText(root, "Oui, annuler")
+                }
+            } else if ((has(root, "Vérifier mon") || has(root, "Ajouter une capture")) &&
+                has(root, "Annuler la tâche")
+            ) {
+                if (now - lastCancel > 1500) {
+                    lastCancel = now
+                    note("Autre réseau ($title) : annulation de la tâche")
+                    clickText(root, "Annuler la tâche")
+                }
+            } else {
+                note("Autre réseau ($title) : fenêtre fermée")
+                closeSheet(root)
+            }
+            return
+        }
+
+        if (has(root, "déjà pris cette tâche")) {
+            note("Tâche déjà prise, ignorée")
+            rememberHandle(root)
+            closeSheet(root)
+            return
+        }
+
+        if (has(root, "Impossible de commencer")) {
+            if (now - lastRetry > 2500) {
+                lastRetry = now
+                retryCount++
+                if (retryCount > 3) {
+                    note("Échec de démarrage répété, tâche abandonnée")
+                    rememberHandle(root)
+                    retryCount = 0
+                    closeSheet(root)
+                } else {
+                    note("Réessayer (essai $retryCount)")
+                    clickText(root, "Réessayer")
+                }
+            }
+            return
+        }
+        retryCount = 0
+
+        // Tâche annulée / inactive : on l'ignore
+        if (has(root, "n'est plus active")) {
+            rememberHandle(root)
+            closeSheet(root)
+            return
+        }
+
+        if (!has(root, "Vérifier mon") && !has(root, "Ajouter une capture") &&
+            (has(root, "Copiez le commentaire") ||
+                has(root, "aimez-la") ||
+                has(root, "collez le commentaire"))
+        ) {
+            closeSheet(root)
+            return
+        }
+
+        // Tâche complète ou après vérification : Tâche suivante
+        if (has(root, "places sont prises") || has(root, "Tâche suivante")) {
+            nextTask(root)
+            return
+        }
+        nextTries = 0
+
+        if (has(root, "autre tâche en cours")) {
+            note("Ouverture de l'autre tâche en cours")
+            clickText(root, "Ouvrir l'autre tâche")
+            return
+        }
+
+        // Feuille « En cours » : ouverture du lien du profil
+        if (has(root, "instagram.com") &&
+            (has(root, "Vérifier mon") || has(root, "Ajouter une capture") ||
+                has(root, "Ajoutez une capture"))
+        ) {
+            val link = findProfileLink(root)
+            if (link == null) {
+                stopWithAlert("Impossible d'identifier un seul profil dans le lien Instagram")
                 return
             }
+            val linkNode = link.first
+            val handle = link.second
+            val reward = findReward(root)
+            val needsShot = has(root, "Ajoutez une capture")
 
-            if (clickText(root, "Vérifier mon")) recordVerification(now)
-        }
-
-        // Sans confirmation Instagram, aucun clic de vérification.
-        return
-    }
-
-    val title = sheetTitle(root)
-    if (title != null && !norm(title).contains("abonnement sur instagram")) {
-        if (has(root, "Oui, annuler")) {
-            if (now - lastCancel > 1500) {
-                lastCancel = now
-                note("Autre réseau ($title) : annulation confirmée")
-                clickText(root, "Oui, annuler")
+            if (clickNode(linkNode)) {
+                resetFollowState()
+                screenshotRequired = needsShot
+                currentReward = reward
+                expectedHandle = handle
+                sheetPkg = pkg
+                linkClicked = true
+                linkClickedAt = now
+                lastProgress = now
+                if (needsShot) {
+                    note("Profil @$handle ouvert : suis le compte, prends ta capture, puis reviens")
+                } else {
+                    note("Profil @$handle ouvert : appuie sur Suivre")
+                }
             }
-        } else if (has(root, "Vérifier mon") && has(root, "Annuler la tâche")) {
-            if (now - lastCancel > 1500) {
-                lastCancel = now
-                note("Autre réseau ($title) : annulation de la tâche")
-                clickText(root, "Annuler la tâche")
-            }
-        } else {
-            note("Autre réseau ($title) : fenêtre fermée")
-            closeSheet(root)
-        }
-        return
-    }
-
-    if (has(root, "déjà pris cette tâche")) {
-        note("Tâche déjà prise, ignorée")
-        rememberHandle(root)
-        closeSheet(root)
-        return
-    }
-
-    if (has(root, "Impossible de commencer")) {
-        if (now - lastRetry > 2500) {
-            lastRetry = now
-            retryCount++
-
-            if (retryCount > 3) {
-                note("Échec de démarrage répété, tâche abandonnée")
-                rememberHandle(root)
-                retryCount = 0
-                closeSheet(root)
-            } else {
-                note("Réessayer (essai $retryCount)")
-                clickText(root, "Réessayer")
-            }
-        }
-        return
-    }
-
-    retryCount = 0
-
-    if (has(root, "n'est plus active")) {
-        rememberHandle(root)
-
-        if (has(root, "n'est plus active") || cancelTries > 6) {
-            cancelTries = 0
-            closeSheet(root)
-        } else if (has(root, "Oui, annuler")) {
-            if (now - lastCancel > 1500) {
-                lastCancel = now
-                cancelTries++
-                note("Annulation confirmée (Oui, annuler)")
-                clickText(root, "Oui, annuler")
-            }
-        } else if (has(root, "Annuler la tâche")) {
-            if (now - lastCancel > 1500) {
-                lastCancel = now
-                cancelTries++
-                note("Tâche avec capture : Annuler la tâche")
-                clickText(root, "Annuler la tâche")
-            }
-        } else {
-            closeSheet(root)
-        }
-        return
-    }
-
-    cancelTries = 0
-
-    if (!has(root, "Vérifier mon") &&
-        (has(root, "Copiez le commentaire") ||
-            has(root, "aimez-la") ||
-            has(root, "collez le commentaire"))
-    ) {
-        closeSheet(root)
-        return
-    }
-
-    // Tâche terminée : tente le bouton suivant.
-    if (has(root, "places sont prises")) {
-        note("Tâche complète, suivante")
-        clickNextTask(root)
-        return
-    }
-
-    if (has(root, "autre tâche en cours")) {
-        note("Ouverture de l'autre tâche en cours")
-        clickText(root, "Ouvrir l'autre tâche")
-        return
-    }
-
-    if (has(root, "Vérifier mon") && has(root, "instagram.com")) {
-        val link = findProfileLink(root)
-        if (link == null) {
-            stopWithAlert("Impossible d'identifier un seul profil dans le lien Instagram")
             return
         }
 
-        val (linkNode, handle) = link
-        val reward = findReward(root)
-
-        if (clickNode(linkNode)) {
-            resetFollowState()
-            currentReward = reward
-            expectedHandle = handle
-            sheetPkg = pkg
-            linkClicked = true
-            lastProgress = now
-            note("Lien du profil @$handle ouvert")
+        if (has(root, "Commencer")) {
+            note("Commencer cliqué")
+            clickText(root, "Commencer")
+            return
         }
-        return
+
+        if (has(root, "Tâche en cours") && has(root, "Continuer")) {
+            note("Reprise de la tâche en cours")
+            clickText(root, "Continuer")
+            return
+        }
+
+        if (openNextSubscription(root)) {
+            lastProgress = now
+            note("Tâche d'abonnement ouverte")
+            return
+        }
+
+        if (onList(root)) refreshList()
     }
-
-    // Bouton suivant : même méthode de clic renforcée.
-    if (has(root, "Tâche suivante")) {
-        clickNextTask(root)
-        return
-    }
-
-    if (has(root, "Commencer")) {
-        note("Commencer cliqué")
-        clickText(root, "Commencer")
-        return
-    }
-
-    if (has(root, "Tâche en cours") && has(root, "Continuer")) {
-        note("Reprise de la tâche en cours")
-        clickText(root, "Continuer")
-        return
-    }
-
-    if (openNextSubscription(root)) {
-        lastProgress = now
-        note("Tâche d'abonnement ouverte")
-        return
-    }
-
-    if (onList(root)) refreshList()
-}
-
 
     private fun recordVerification(now: Long) {
         resetFollowState()
         cycleCount++
         BotState.verified++
         BotState.earned += currentReward
-        note("Vérification envoyée (récompense affichée : " +
+        note("Tâche envoyée (récompense affichée : " +
             String.format("%.4f", currentReward) + " \$)")
         currentReward = 0.0
         verifiedSinceBreak++
@@ -526,7 +550,73 @@ private fun tick() {
         }
     }
 
-    // ---------- Profil Instagram ----------
+    // ---------- Tâche à capture : envoi après ta capture ----------
+
+    private val submitLabels = listOf("Envoyer", "Soumettre", "Terminer", "Vérifier mon")
+
+    private fun submitScreenshotTask(root: AccessibilityNodeInfo, now: Long) {
+        // Tant que tu n'as pas ajouté ta capture (bouton « Changer » absent), on attend
+        if (!has(root, "Changer")) return
+        if (now - lastSubmit < 2000L) return
+        lastSubmit = now
+
+        if (findProfileLink(root)?.second != expectedHandle) {
+            stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
+            return
+        }
+        for (label in submitLabels) {
+            if (has(root, label)) {
+                note("Capture ajoutée : clic sur « $label »")
+                if (clickText(root, label)) recordVerification(now)
+                return
+            }
+        }
+        note("Capture ajoutée, mais bouton d'envoi inconnu : envoie une capture de cet écran")
+    }
+
+    // ---------- Tâche suivante : 3 méthodes en alternance ----------
+
+    private fun nextTask(root: AccessibilityNodeInfo) {
+        val now = System.currentTimeMillis()
+        if (now - lastNextClick < 1500L) return
+        lastNextClick = now
+        nextTries++
+        note("Tâche suivante (essai $nextTries)")
+        when {
+            nextTries > 9 -> {
+                nextTries = 0
+                closeSheet(root)
+            }
+            nextTries % 3 == 1 -> clickText(root, "Tâche suivante")
+            nextTries % 3 == 2 -> tapText(root, "Tâche suivante")
+            else -> {
+                val d = resources.displayMetrics
+                tap(d.widthPixels / 2f, d.heightPixels * 0.93f)
+            }
+        }
+    }
+
+    private fun tapText(root: AccessibilityNodeInfo, text: String): Boolean {
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            findAll(root, text, nodes)
+        } catch (_: Exception) {
+            return false
+        }
+        var best: Rect? = null
+        for (n in nodes) {
+            if (!n.isVisibleToUser) continue
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0) continue
+            val b = best
+            if (b == null || r.top > b.top) best = r
+        }
+        val target = best ?: return false
+        return tap(target.exactCenterX(), target.exactCenterY())
+    }
+
+    // ---------- Profil Instagram (lecture seule) ----------
 
     private val profileLinkRegex = Regex(
         """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
@@ -554,18 +644,14 @@ private fun tick() {
         }
 
         val match = matches.entries.singleOrNull() ?: return null
-        return match.value to match.key
+        return Pair(match.value, match.key)
     }
 
-    private val followLabels = setOf("suivre", "follow")
-    private val followedLabels = setOf(
-        "abonné(e)", "abonné", "abonnée", "following", "suivi(e)"
-    )
-    private val requestedLabels = setOf(
-        "demandé", "demandé(e)", "demandée", "requested"
-    )
+    private val followedLabels = setOf("abonné(e)", "abonné", "abonnée", "following", "suivi(e)")
+    private val requestedLabels = setOf("demandé", "demandé(e)", "demandée", "requested")
+    private val followStateLabels =
+        setOf("suivre", "follow") + followedLabels + requestedLabels
 
-    private val followStateLabels = followLabels + followedLabels + requestedLabels
     private val postsPattern = Regex("""\b(?:publications?|posts?)\b""")
     private val followersPattern = Regex("""\b(?:abonnés|abonnées|followers)\b""")
 
@@ -580,15 +666,10 @@ private fun tick() {
     ) {
         if (node == null) return
         if (node.isVisibleToUser && matchesLabel(node, labels)) out.add(node)
-        for (i in 0 until node.childCount) {
-            collectExactLabels(node.getChild(i), labels, out)
-        }
+        for (i in 0 until node.childCount) collectExactLabels(node.getChild(i), labels, out)
     }
 
-    private fun findProfileAction(
-        root: AccessibilityNodeInfo,
-        handle: String
-    ): Pair<AccessibilityNodeInfo, AccessibilityNodeInfo>? {
+    private fun findProfileAction(root: AccessibilityNodeInfo, handle: String): AccessibilityNodeInfo? {
         val anchors = mutableListOf<AccessibilityNodeInfo>()
         collectExactLabels(root, setOf(handle, "@$handle"), anchors)
 
@@ -599,7 +680,7 @@ private fun tick() {
                 if (header == root) break
 
                 val text = norm(rowText(header))
-                val hasProfileStats = postsPattern.containsMatchIn(text) &&
+                val hasStats = postsPattern.containsMatchIn(text) &&
                     followersPattern.containsMatchIn(text)
                 val hasSuggestions = listOf(
                     "suggestions pour vous", "comptes suggérés",
@@ -607,186 +688,45 @@ private fun tick() {
                 ).any { it in text }
 
                 if (hasSuggestions) break
-                if (hasProfileStats) {
+                if (hasStats) {
                     val actions = mutableListOf<AccessibilityNodeInfo>()
                     collectExactLabels(header, followStateLabels, actions)
                     if (actions.size > 1) break
                     val action = actions.singleOrNull()
-                    if (action != null) return header to action
+                    if (action != null) return action
                 }
-
                 parent = header.parent
             }
         }
         return null
     }
 
-    private fun clickProfileAction(
-        node: AccessibilityNodeInfo,
-        header: AccessibilityNodeInfo
-    ): Boolean {
-        var cur: AccessibilityNodeInfo? = node
-        // Pas de geste par coordonnées pour le bouton Instagram.
-        while (cur != null && cur != header) {
-            if (cur.isVisibleToUser && cur.isEnabled && cur.isClickable) {
-                return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            cur = cur.parent
-        }
-        return false
-    }
+    // Aucun clic : le bot lit seulement l'état du bouton, c'est toi qui suis le compte
     private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
         val handle = expectedHandle ?: return
-        val result = findProfileAction(root, handle)
-        if (result == null) {
+        val action = findProfileAction(root, handle)
+        if (action == null) {
             note("Profil @$handle non reconnu : en attente de ton suivi")
             return
         }
-        val action = result.second
 
         when {
-            matchesLabel(action, requestedLabels) -> {
+            matchesLabel(action, requestedLabels) ->
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
-            }
             matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
-                    note("Abonnement à @$handle détecté, retour sur PR.Social")
-                    !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
-                followAttempted = true
-                if (clickProfileAction(action, header)) {
-                    note("Clic sur Suivre envoyé pour @$handle")
-                } else {
-                    note("Bouton Suivre non cliquable : appuie manuellement sur le profil")
-                }
-            }
-                }
-                returnToPlatform()
-            }
-        }
-    }
-
-    private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
-        if (Build.VERSION.SDK_INT < 30) {
-            done(false)
-            return
-        }
-
-    val overlay = bubble
-    val previousVisibility = overlay?.visibility
-    val session = screenshotSession
-
-    fun isStillOnProfileWindow(): Boolean {
-        val active = rootInActiveWindow ?: return false
-        return running && session == screenshotSession &&
-            active.windowId == windowId &&
-            active.packageName?.toString() == INSTAGRAM_PACKAGE
-    }
-
-    fun finish(saved: Boolean) {
-        if (previousVisibility != null) overlay?.visibility = previousVisibility
-        done(saved)
-    }
-
-    if (!isStillOnProfileWindow()) {
-        done(false)
-        return
-    }
-
-    overlay?.visibility = android.view.View.INVISIBLE
-
-    // Laisse Android redessiner l'écran sans la bulle.
-    // Ce délai ne dépend pas du Handler que stopBot() vide.
-    Handler(Looper.getMainLooper()).postDelayed({
-        if (!isStillOnProfileWindow()) {
-            finish(false)
-            return@postDelayed
-        }
-
-        try {
-            takeScreenshot(
-                android.view.Display.DEFAULT_DISPLAY,
-                mainExecutor,
-                object : AccessibilityService.TakeScreenshotCallback {
-                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                        val buffer = result.hardwareBuffer
-                        val saved = try {
-                            if (!isStillOnProfileWindow()) {
-                                false
-                            } else {
-                                val hardwareBitmap = android.graphics.Bitmap.wrapHardwareBuffer(
-                                    buffer, result.colorSpace
-                                )
-                                if (hardwareBitmap == null) {
-                                    false
-                                } else {
-                                    try {
-                                        val bitmap = hardwareBitmap.copy(
-                                            android.graphics.Bitmap.Config.ARGB_8888, false
-                                        )
-                                        if (bitmap == null) false
-                                        else try {
-                                            saveScreenshotToGallery(bitmap)
-                                        } finally {
-                                            bitmap.recycle()
-                                        }
-                                    } finally {
-                                        hardwareBitmap.recycle()
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {
-                            false
-                        } finally {
-                            buffer.close()
-                        }
-                        finish(saved)
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        note("Capture Android indisponible : $errorCode")
-                        finish(false)
+                    if (screenshotRequired) {
+                        note("Abonnement à @$handle détecté : prends ta capture puis reviens")
+                    } else {
+                        note("Abonnement à @$handle détecté, retour sur PR.Social")
                     }
                 }
-            )
-        } catch (_: Exception) {
-            finish(false)
-        }
-    }, 350L)
-}
-
-private fun saveScreenshotToGallery(bitmap: android.graphics.Bitmap): Boolean {
-    val values = android.content.ContentValues().apply {
-        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
-            "PR-capture-${System.currentTimeMillis()}.png")
-        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
-        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/PR Bot")
-        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-    }
-
-    val uri = contentResolver.insert(
-        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-    ) ?: return false
-
-    var saved = false
-    try {
-        val written = contentResolver.openOutputStream(uri)?.use { output ->
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
-        } == true
-
-        if (written) {
-            val ready = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                if (!screenshotRequired) returnToPlatform()
             }
-            saved = contentResolver.update(uri, ready, null, null) > 0
         }
-        return saved
-    } finally {
-        if (!saved) contentResolver.delete(uri, null, null)
     }
-}
-
 
     private val blockTexts = listOf(
         "action bloquée", "action blocked", "réessayez plus tard", "try again later",
@@ -796,11 +736,12 @@ private fun saveScreenshotToGallery(bitmap: android.graphics.Bitmap): Boolean {
     private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
+    // Retour Android (3 fois), puis relance de Chrome en secours
     private fun returnToPlatform() {
         val now = System.currentTimeMillis()
         if (now - lastReturnAttempt < 1200) return
 
-        if (returnAttempts >= 4) {
+        if (returnAttempts >= 6) {
             stopWithAlert("Abonnement détecté, mais retour sur PR.Social impossible")
             return
         }
@@ -808,7 +749,7 @@ private fun saveScreenshotToGallery(bitmap: android.graphics.Bitmap): Boolean {
         lastReturnAttempt = now
         returnAttempts++
 
-        if (returnAttempts < 4) {
+        if (returnAttempts % 4 != 0) {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } else {
             try {
@@ -832,7 +773,7 @@ private fun saveScreenshotToGallery(bitmap: android.graphics.Bitmap): Boolean {
         if (value != null) {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
-            out.add(bounds.top to value)
+            out.add(Pair(bounds.top, value))
         }
 
         for (i in 0 until n.childCount) collectRewards(n.getChild(i), out)
@@ -916,243 +857,4 @@ private fun saveScreenshotToGallery(bitmap: android.graphics.Bitmap): Boolean {
         val display = resources.displayMetrics
         val x = display.widthPixels / 2f
         val path = Path().apply {
-            moveTo(x, display.heightPixels * 0.35f)
-            lineTo(x, display.heightPixels * 0.80f)
-        }
-
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    // ---------- Fenêtres et titres ----------
-
-    private fun collectHandles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
-        if (n == null) return
-        val text = n.text?.toString()?.trim().orEmpty()
-        if (text.startsWith("@") && text.length > 1 && !text.contains(' ')) {
-            val bounds = Rect()
-            n.getBoundsInScreen(bounds)
-            if (bounds.width() > 0) out.add(bounds.top to text)
-        }
-        for (i in 0 until n.childCount) collectHandles(n.getChild(i), out)
-    }
-
-    private fun rememberHandle(root: AccessibilityNodeInfo) {
-        val anchors = mutableListOf<AccessibilityNodeInfo>()
-        findAll(root, "récompense", anchors)
-        val anchor = anchors.firstOrNull() ?: return
-        val bounds = Rect()
-        anchor.getBoundsInScreen(bounds)
-        val handles = mutableListOf<Pair<Int, String>>()
-        collectHandles(root, handles)
-        val handle = handles.filter { it.first < bounds.top }.maxByOrNull { it.first } ?: return
-        BotState.skip(handle.second, this)
-    }
-
-    private fun closeSheet(root: AccessibilityNodeInfo) {
-        val now = System.currentTimeMillis()
-        if (now - lastClose < 1500) return
-        val anchors = mutableListOf<AccessibilityNodeInfo>()
-        findAll(root, "récompense", anchors)
-        val anchor = anchors.firstOrNull() ?: return
-
-        lastClose = now
-        val bounds = Rect()
-        anchor.getBoundsInScreen(bounds)
-        val width = resources.displayMetrics.widthPixels
-        tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
-    }
-
-    private val titleRegex =
-        Regex("^(abonnement|j'aime|commentaire|vue|vues|partage|like|follow)\\w* sur .+")
-
-    private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
-        if (n == null) return
-        val text = n.text?.toString()?.trim().orEmpty()
-        if (text.isNotEmpty() && titleRegex.matches(norm(text))) {
-            val bounds = Rect()
-            n.getBoundsInScreen(bounds)
-            out.add(bounds.top to text)
-        }
-        for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
-    }
-
-    private fun sheetTitle(root: AccessibilityNodeInfo): String? {
-        return try {
-            val anchors = mutableListOf<AccessibilityNodeInfo>()
-            findAll(root, "récompense", anchors)
-            val anchor = anchors.firstOrNull() ?: return null
-            val bounds = Rect()
-            anchor.getBoundsInScreen(bounds)
-            val titles = mutableListOf<Pair<Int, String>>()
-            collectTitles(root, titles)
-            titles.filter { it.first < bounds.top }.maxByOrNull { it.first }?.second
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    // ---------- Lecture, clics et gestes ----------
-
-    private fun debug(msg: String) {
-        val now = System.currentTimeMillis()
-        if (now - lastDebug < 3000) return
-        lastDebug = now
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-    }
-
-    private fun norm(s: String?): String =
-        (s ?: "").lowercase().replace('\u2019', '\'').replace('\u2018', '\'')
-
-    private fun findAll(n: AccessibilityNodeInfo?, text: String, out: MutableList<AccessibilityNodeInfo>) {
-        if (n == null) return
-        val target = norm(text)
-        if (norm(n.text?.toString()).contains(target) ||
-            norm(n.contentDescription?.toString()).contains(target)
-        ) out.add(n)
-
-        for (i in 0 until n.childCount) findAll(n.getChild(i), text, out)
-    }
-
-    private fun has(root: AccessibilityNodeInfo, text: String): Boolean =
-        try {
-            val nodes = mutableListOf<AccessibilityNodeInfo>()
-            findAll(root, text, nodes)
-            nodes.isNotEmpty()
-        } catch (_: Exception) {
-            false
-        }
-private fun clickNextTask(root: AccessibilityNodeInfo): Boolean {
-    val now = System.currentTimeMillis()
-
-    // Évite de multiplier les clics trop rapidement.
-    if (now - lastNextTaskClick < 1500L) return false
-
-    val nodes = mutableListOf<AccessibilityNodeInfo>()
-
-    try {
-        findAll(root, "Tâche suivante", nodes)
-    } catch (_: Exception) {
-        return false
-    }
-
-    val node = nodes.firstOrNull {
-        it.isVisibleToUser && it.isEnabled
-    } ?: run {
-        note("Bouton Tâche suivante introuvable")
-        return false
-    }
-
-    lastNextTaskClick = now
-
-    var current: AccessibilityNodeInfo? = node
-    var fallbackBounds: Rect? = null
-    var depth = 0
-
-    // Recherche le parent cliquable le plus proche.
-    while (current != null && depth < 8) {
-        if (current.isVisibleToUser && current.isEnabled) {
-            val bounds = Rect()
-            current.getBoundsInScreen(bounds)
-
-            if (bounds.width() > 0 && bounds.height() > 0) {
-                if (current.isClickable) {
-                    if (fallbackBounds == null) {
-                        fallbackBounds = Rect(bounds)
-                    }
-
-                    if (current.performAction(
-                            AccessibilityNodeInfo.ACTION_CLICK
-                        )
-                    ) {
-                        note("Tâche suivante : clic envoyé")
-                        return true
-                    }
-                }
-            }
-        }
-
-        current = current.parent
-        depth++
-    }
-
-    // Si ACTION_CLICK échoue, tente un clic tactile.
-    val bounds = fallbackBounds ?: Rect().also {
-        node.getBoundsInScreen(it)
-    }
-
-    if (bounds.width() > 0 && bounds.height() > 0) {
-        if (tap(bounds.exactCenterX(), bounds.exactCenterY())) {
-            note("Tâche suivante : clic tactile envoyé")
-            return true
-        }
-    }
-
-    note("Échec du clic sur Tâche suivante")
-    return false
-}
-    private fun clickText(root: AccessibilityNodeInfo, text: String): Boolean {
-        val nodes = mutableListOf<AccessibilityNodeInfo>()
-        try {
-            findAll(root, text, nodes)
-        } catch (_: Exception) {
-            return false
-        }
-
-        for (node in nodes) {
-            if (clickNode(node)) return true
-        }
-        return false
-    }
-
-    private fun clickNode(n: AccessibilityNodeInfo): Boolean {
-        var cur: AccessibilityNodeInfo? = n
-        while (cur != null) {
-            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            cur = cur.parent
-        }
-
-        val bounds = Rect()
-        n.getBoundsInScreen(bounds)
-        return bounds.width() > 0 && bounds.height() > 0 &&
-            tap(bounds.exactCenterX(), bounds.exactCenterY())
-    }
-
-    private fun jitter(base: Long, pct: Int): Long {
-        if (pct <= 0) return 0
-        val delta = base * pct / 100
-        return Random.nextLong(-delta, delta + 1)
-    }
-
-    private fun tap(x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
-            .build()
-        return dispatchGesture(gesture, null, null)
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-
-    override fun onInterrupt() {
-        running = false
-    }
-
-    override fun onDestroy() {
-        running = false
-        hideBubble()
-        handler.removeCallbacksAndMessages(null)
-        instance = null
-        super.onDestroy()
-    }
-
-    companion object {
-        private const val IDLE_MS = 20 * 60_000L
-        private const val INSTAGRAM_PACKAGE = "com.instagram.android"
-
-        var instance: BotAccessibilityService? = null
-            private set
-    }
-}
+            moveTo(x, display.heightPixels
