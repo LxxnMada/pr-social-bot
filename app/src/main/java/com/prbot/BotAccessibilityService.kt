@@ -44,14 +44,16 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
 
-    // État post-soumission : attente « Tâche suivante » puis 3 BACK
+    // Phase post-soumission :
+    //  - nextTaskClicked : on a cliqué « Tâche suivante »
+    //  - triple BACK : UNIQUEMENT si screenshotRequired (tâche avec capture)
     private var postSubmitActive = false
-    private var postSubmitArmed = false
     private var nextTaskClicked = false
     private var lastNextTaskClick = 0L
     private var submittedAt = 0L
     private var postSubmitBackTries = 0
     private var lastPostSubmitBack = 0L
+    private var postSubmitArmed = false
 
     private var lastRefresh = 0L
     private var refreshGap = 6000L
@@ -128,11 +130,11 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun resetPostSubmit() {
         postSubmitActive = false
-        postSubmitArmed = false
         nextTaskClicked = false
         lastNextTaskClick = 0L
         postSubmitBackTries = 0
         lastPostSubmitBack = 0L
+        postSubmitArmed = false
     }
 
     private fun resetStartGuard() {
@@ -392,11 +394,11 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // ============================================================
-        // PHASE POST-SOUMISSION : on gère « Tâche suivante » puis 3 BACK
+        // PHASE POST-SOUMISSION
+        //  1) clic sur « Tâche suivante »
+        //  2) triple BACK UNIQUEMENT si la tâche comportait une capture
         // ============================================================
         if (postSubmitActive) {
-            // On attend d'abord que la sheet de confirmation apparaisse et
-            // qu'on puisse cliquer « Tâche suivante ».
             if (!nextTaskClicked) {
                 if (has(root, "Tâche suivante")) {
                     if (now - lastNextTaskClick < 1500L) return
@@ -405,28 +407,35 @@ class BotAccessibilityService : AccessibilityService() {
                     if (clickText(root, "Tâche suivante") || tapText(root, "Tâche suivante")) {
                         nextTaskClicked = true
                         postSubmitArmed = false
+                        postSubmitBackTries = 0
+                        lastPostSubmitBack = 0L
                     }
                     return
                 }
 
-                // Si la sheet s'est fermée directement sans « Tâche suivante »
-                // (cas où la vérification est auto), on arme pour les 3 BACK.
-                val sheetOpen = has(root, "Envoyer pour vérification") ||
-                    has(root, "Vérifier mon") ||
-                    has(root, "récompense")
-                if (!sheetOpen && now - submittedAt > 2500L) {
+                // Sheet refermée sans « Tâche suivante » : on continue
+                if (now - submittedAt > 2500L) {
                     nextTaskClicked = true
                     postSubmitArmed = false
-                    note("Sheet fermée, préparation des retours")
                 }
                 return
             }
 
-            // Ensuite : 3 BACK depuis la liste (sheet bien refermée)
+            // TÂCHE SANS CAPTURE : pas de triple BACK, on retourne à la liste
+            if (!screenshotRequired) {
+                resetPostSubmit()
+                resetFollowState()
+                BotState.status = "En cours"
+                note("Retour à la liste des tâches")
+                return
+            }
+
+            // TÂCHE AVEC CAPTURE : 3 BACK depuis la liste
             if (pkg == sheetPkg) {
                 val sheetStillOpen = has(root, "Envoyer pour vérification") ||
                     has(root, "Vérifier mon") ||
                     has(root, "Ajouter une capture") ||
+                    has(root, "Changer") ||
                     has(root, "récompense")
 
                 if (!postSubmitArmed) {
@@ -434,7 +443,7 @@ class BotAccessibilityService : AccessibilityService() {
                         postSubmitArmed = true
                         lastPostSubmitBack = 0L
                         postSubmitBackTries = 0
-                        note("Envoi des 3 retours post-envoi")
+                        note("Envoi des 3 retours (après capture)")
                     } else {
                         return
                     }
@@ -451,10 +460,9 @@ class BotAccessibilityService : AccessibilityService() {
                 lastPostSubmitBack = now
                 postSubmitBackTries++
                 performGlobalAction(GLOBAL_ACTION_BACK)
-                note("Retour post-envoi ($postSubmitBackTries/3)")
+                note("Retour post-capture ($postSubmitBackTries/3)")
                 return
             }
-            // Pendant les BACK on peut être sur un autre écran (home launcher, etc.)
             return
         }
 
@@ -585,9 +593,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // « Tâche suivante » hors post-submit : c'est un simple signal de la liste
-        // de tâches non disponibles — on ne le clique pas, sauf si on est dans
-        // la phase post-submit (gérée plus haut).
         if (has(root, "places sont prises") && has(root, "Tâche suivante")) {
             nextTask(root)
             return
@@ -618,6 +623,7 @@ class BotAccessibilityService : AccessibilityService() {
             if (clickNode(linkNode)) {
                 resetFollowState()
                 resetPostSubmit()
+                resetStartGuard()
                 screenshotRequired = needsShot
                 currentReward = reward
                 expectedHandle = handle
@@ -658,7 +664,6 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Anti-boucle sur « Commencer » ----------
 
     private fun handleStartButton(root: AccessibilityNodeInfo, now: Long) {
-        // Détection : est-ce qu'on voit de nouveau la même sheet ?
         if (now - lastSheetOpenAt > 4000L) {
             lastSheetOpenAt = now
             sameSheetOpenCount++
@@ -668,12 +673,10 @@ class BotAccessibilityService : AccessibilityService() {
         lastStartClick = now
         startClickTries++
 
-        // Au-delà de 3 essais sans succès : tap direct au centre du bouton
         if (sameSheetOpenCount >= 3 || startClickTries >= 4) {
             note("Anti-boucle : tap forcé sur Commencer (essai $startClickTries)")
             val ok = tapText(root, "Commencer") || clickText(root, "Commencer")
             if (!ok) {
-                // Dernier recours : tap au centre bas
                 val d = resources.displayMetrics
                 tap(d.widthPixels / 2f, d.heightPixels * 0.88f)
             }
@@ -702,14 +705,14 @@ class BotAccessibilityService : AccessibilityService() {
         lastProgress = now
         submittedAt = now
 
-        // On active le flow post-soumission : il attend « Tâche suivante »,
-        // la clique, puis envoie 3 BACK depuis la liste.
+        // Phase post-soumission : clic sur « Tâche suivante ».
+        // Le triple BACK ne sera exécuté que si screenshotRequired == true.
         postSubmitActive = true
-        postSubmitArmed = false
         nextTaskClicked = false
         lastNextTaskClick = 0L
         postSubmitBackTries = 0
         lastPostSubmitBack = 0L
+        postSubmitArmed = false
 
         val cfg = config
         val max = cfg?.maxCycles ?: 0
@@ -1007,6 +1010,8 @@ class BotAccessibilityService : AccessibilityService() {
     private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
+    // Les 3 retours pour revenir sur PR.Social après avoir suivi le profil
+    // (INCHANGÉ — utilisé uniquement pour la tâche sans capture)
     private fun returnToPlatform() {
         val now = System.currentTimeMillis()
         if (now - lastReturnAttempt < 1200) return
