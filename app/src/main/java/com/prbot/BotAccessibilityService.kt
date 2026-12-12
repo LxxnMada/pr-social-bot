@@ -651,40 +651,24 @@ private fun tick() {
             }
 
             matchesLabel(action, followedLabels) -> {
-                if (screenshotRequired && !followConfirmed) {
-                    if (screenshotPending) return
-
-                    screenshotPending = true
-                    val session = screenshotSession
-
-                    captureInstagramWindow(root.windowId) { saved ->
-                        // Ignore le résultat si le bot a été arrêté ou redémarré.
-                        if (!running || session != screenshotSession) {
-                            return@captureInstagramWindow
-                        }
-
-                        screenshotPending = false
-                        if (!saved) {
-                            stopWithAlert("Capture impossible : fais-la manuellement")
-                            return@captureInstagramWindow
-                        }
-
-                        followConfirmed = true
-                        lastProgress = System.currentTimeMillis()
-                        // La tâche demande une pièce jointe : ne pas la vérifier sans image.
-                        stopWithAlert("Capture enregistrée. Reviens sur PR.Social et joins-la.")
-                    }
-                    return
-                }
-
+        matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
                     note("Abonnement à @$handle détecté, retour sur PR.Social")
                 }
+                returnToPlatform()
+            }
+            !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
+                followAttempted = true
+                if (clickProfileAction(action, header)) {
+                    note("Clic sur Suivre envoyé pour @$handle")
+                } else {
+                    note("Bouton Suivre non cliquable : appuie manuellement sur le profil")
+                }
             }
         }
-    }
+        }
 
     private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) {
