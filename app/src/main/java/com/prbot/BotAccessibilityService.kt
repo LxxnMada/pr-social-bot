@@ -31,7 +31,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var cycleCount = 0
     private var config: BotConfig? = null
 
-    // Tâche en cours (suivi et capture faits par toi)
+    // Tâche en cours
     private var linkClicked = false
     private var linkClickedAt = 0L
     private var sheetPkg = ""
@@ -56,6 +56,11 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastOpenPicker = 0L
     private var lastPick = 0L
     private var pickedImage = false
+    private var imageTapAt = 0L
+
+    // Nouveau : suivi du clic "Suivre" sur Instagram
+    private var lastFollowClick = 0L
+    private var followClickTries = 0
 
     private var nextTries = 0
     private var lastNextClick = 0L
@@ -88,6 +93,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun resetFollowState() {
         pickedImage = false
+        imageTapAt = 0L
         linkClicked = false
         linkClickedAt = 0L
         sheetPkg = ""
@@ -97,6 +103,8 @@ class BotAccessibilityService : AccessibilityService() {
         onInstagramTask = false
         lastReturnAttempt = 0L
         returnAttempts = 0
+        lastFollowClick = 0L
+        followClickTries = 0
     }
 
     fun startBot() {
@@ -255,7 +263,6 @@ class BotAccessibilityService : AccessibilityService() {
         val bg = tv.background as? GradientDrawable
         val now = System.currentTimeMillis()
 
-        // Masquée pendant que tu es sur Instagram (pour ne pas apparaître sur ta capture)
         tv.visibility = if (running && onInstagramTask) View.INVISIBLE else View.VISIBLE
 
         when {
@@ -328,7 +335,6 @@ class BotAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
 
-        // La bulle est masquée seulement sur Instagram pendant une tâche
         onInstagramTask = linkClicked && pkg == INSTAGRAM_PACKAGE
 
         if (pkg == INSTAGRAM_PACKAGE && linkClicked && isActionBlocked(root)) {
@@ -336,7 +342,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Délai de secours si le suivi n'est pas détecté
         val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
         if (linkClicked && now - linkClickedAt > limit) {
             note("Tâche non terminée dans le délai : abandon")
@@ -347,11 +352,9 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Sur Instagram : le suivi (et la capture) restent manuels
         if (pkg == INSTAGRAM_PACKAGE) {
             if (linkClicked) {
                 if (screenshotRequired) {
-                    // Pas de retour automatique : tu prends ta capture, puis tu reviens toi-même
                     handleInstagramProfile(root, now)
                 } else if (followConfirmed) {
                     returnToPlatform()
@@ -362,7 +365,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-                // Sur PR.Social (ou dans le sélecteur de photos) avec une tâche suivie
+        // Sur PR.Social (ou dans le sélecteur de photos)
         if (linkClicked) {
             if (pkg == sheetPkg) {
                 if (screenshotRequired) {
@@ -370,6 +373,7 @@ class BotAccessibilityService : AccessibilityService() {
                         submitScreenshotTask(root, now)
                     } else if (followConfirmed) {
                         pickedImage = false
+                        imageTapAt = 0L
                         openScreenshotPicker(root, now)
                     }
                 } else if (followConfirmed && has(root, "Vérifier mon")) {
@@ -385,7 +389,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Abandon : annulation avec confirmation
         if (abandoning) {
             if (has(root, "Oui, annuler")) {
                 if (now - lastCancel > 1500) {
@@ -403,7 +406,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Titre : uniquement « Abonnement sur Instagram »
         val title = sheetTitle(root)
         if (title != null && !norm(title).contains("abonnement sur instagram")) {
             if (has(root, "Oui, annuler")) {
@@ -452,7 +454,6 @@ class BotAccessibilityService : AccessibilityService() {
         }
         retryCount = 0
 
-        // Tâche annulée / inactive : on l'ignore
         if (has(root, "n'est plus active")) {
             rememberHandle(root)
             closeSheet(root)
@@ -468,7 +469,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Tâche complète ou après vérification : Tâche suivante
         if (has(root, "places sont prises") || has(root, "Tâche suivante")) {
             nextTask(root)
             return
@@ -481,7 +481,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Feuille « En cours » : ouverture du lien du profil
         if (has(root, "instagram.com") &&
             (has(root, "Vérifier mon") || has(root, "Ajouter une capture") ||
                 has(root, "Ajoutez une capture"))
@@ -506,9 +505,9 @@ class BotAccessibilityService : AccessibilityService() {
                 linkClickedAt = now
                 lastProgress = now
                 if (needsShot) {
-                    note("Profil @$handle ouvert : suis le compte, prends ta capture, puis reviens")
+                    note("Profil @$handle ouvert : le bot va suivre, prends ta capture puis reviens")
                 } else {
-                    note("Profil @$handle ouvert : appuie sur Suivre")
+                    note("Profil @$handle ouvert : le bot va suivre")
                 }
             }
             return
@@ -561,7 +560,7 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---------- Tâche à capture : envoi après ta capture ----------
+    // ---------- Tâche à capture ----------
     private val submitLabels = listOf("Envoyer pour vérification", "Envoyer", "Soumettre", "Vérifier mon")
 
     private fun submitScreenshotTask(root: AccessibilityNodeInfo, now: Long) {
@@ -583,7 +582,6 @@ class BotAccessibilityService : AccessibilityService() {
         note("Capture jointe, mais bouton d'envoi introuvable")
     }
 
-    // Ouvre le sélecteur de fichier depuis le bouton « Ajouter une capture d'écran »
     private fun openScreenshotPicker(root: AccessibilityNodeInfo, now: Long) {
         if (now - lastOpenPicker < 3000L) return
         if (!has(root, "Ajouter une capture")) return
@@ -592,30 +590,45 @@ class BotAccessibilityService : AccessibilityService() {
         clickText(root, "Ajouter une capture")
     }
 
-    // Dans le sélecteur Android : choisit la première image (la plus récente), puis confirme
+    // Dans le sélecteur Android : choisit l'image la plus récente (en haut à gauche)
+    // puis appuie sur OK / Ajouter / Terminé pour valider
     private fun pickLatestScreenshot(root: AccessibilityNodeInfo, now: Long) {
-        if (now - lastPick < 1500L) return
+        if (now - lastPick < 1200L) return
         lastPick = now
 
+        // 1) Si une image a déjà été tapée, on cherche le bouton de validation
         if (pickedImage) {
-            for (label in listOf("Ajouter", "Terminé", "Sélectionner", "Done", "Add", "Select", "Ouvrir")) {
+            if (now - imageTapAt < 600L) return
+            val confirmLabels = listOf(
+                "OK", "Ok", "ok",
+                "Ajouter", "Ajoutez", "Terminé", "Terminer", "Valider", "Confirmer",
+                "Sélectionner", "Choisir",
+                "Done", "Add", "Select", "Confirm", "Open", "Ouvrir"
+            )
+            for (label in confirmLabels) {
                 if (has(root, label) && clickText(root, label)) {
-                    note("Capture confirmée (« $label »)")
+                    note("Sélecteur : confirmation « $label »")
                     return
                 }
             }
             return
         }
 
+        // 2) Sinon on cherche la vignette la plus récente et on tape dessus
         val items = mutableListOf<Rect>()
         collectPickerItems(root, items)
-        val first = items.minWithOrNull(compareBy<Rect>({ it.top }, { it.left }))
-        if (first == null) {
+        if (items.isEmpty()) {
             note("Sélecteur : aucune image trouvée")
             return
         }
+        // Le plus récent = coin supérieur gauche de la grille (top minimal, puis left minimal)
+        val first = items.minWithOrNull(
+            compareBy<Rect>({ it.top }, { it.left })
+        ) ?: return
+
         pickedImage = true
-        note("Sélecteur : image la plus récente choisie")
+        imageTapAt = now
+        note("Sélecteur : image la plus récente sélectionnée")
         tap(first.exactCenterX(), first.exactCenterY())
     }
 
@@ -624,19 +637,31 @@ class BotAccessibilityService : AccessibilityService() {
         val cls = n.className?.toString().orEmpty()
         val desc = norm(n.contentDescription?.toString())
         val txt = norm(n.text?.toString())
-        val looksLikeImage = cls.contains("ImageView") || "screenshot" in txt ||
-            "capture" in txt || "photo" in desc || "capture" in desc || "image" in desc
+        val resId = n.viewIdResourceName.orEmpty().lowercase()
+
+        // Exclut les dossiers / boutons de navigation pour ne garder que les vignettes photo
+        val isFolder = "folder" in resId || "album" in resId || "dossier" in txt
+        val looksLikeImage = !isFolder && (
+            cls.contains("ImageView") ||
+                "screenshot" in txt || "capture" in txt || "capture" in desc ||
+                "photo" in desc || "image" in desc || "media" in resId
+        )
+
         if (n.isVisibleToUser && looksLikeImage) {
             val r = Rect()
             n.getBoundsInScreen(r)
-            val minSize = (resources.displayMetrics.widthPixels * 0.12f).toInt()
-            val belowBar = r.top > resources.displayMetrics.heightPixels * 0.12f
-            if (r.width() >= minSize && r.height() >= minSize && belowBar) out.add(r)
+            val dm = resources.displayMetrics
+            val minSize = (dm.widthPixels * 0.12f).toInt()
+            val belowBar = r.top > dm.heightPixels * 0.10f
+            val aboveNav = r.bottom < dm.heightPixels * 0.90f
+            if (r.width() >= minSize && r.height() >= minSize && belowBar && aboveNav) {
+                out.add(r)
+            }
         }
         for (i in 0 until n.childCount) collectPickerItems(n.getChild(i), out)
     }
 
-    // ---------- Tâche suivante : 3 méthodes en alternance ----------
+    // ---------- Tâche suivante ----------
 
     private fun nextTask(root: AccessibilityNodeInfo) {
         val now = System.currentTimeMillis()
@@ -678,7 +703,7 @@ class BotAccessibilityService : AccessibilityService() {
         return tap(target.exactCenterX(), target.exactCenterY())
     }
 
-    // ---------- Profil Instagram (lecture seule) ----------
+    // ---------- Profil Instagram ----------
 
     private val profileLinkRegex = Regex(
         """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
@@ -709,10 +734,10 @@ class BotAccessibilityService : AccessibilityService() {
         return Pair(match.value, match.key)
     }
 
-    private val followedLabels = setOf("abonné(e)", "abonné", "abonnée", "following", "suivi(e)")
+    private val followedLabels = setOf("abonné(e)", "abonné", "abonnée", "following", "suivi(e)", "suivi")
     private val requestedLabels = setOf("demandé", "demandé(e)", "demandée", "requested")
-    private val followStateLabels =
-        setOf("suivre", "follow") + followedLabels + requestedLabels
+    private val followLabels = setOf("suivre", "follow")
+    private val followStateLabels = followLabels + followedLabels + requestedLabels
 
     private val postsPattern = Regex("""\b(?:publications?|posts?)\b""")
     private val followersPattern = Regex("""\b(?:abonnés|abonnées|followers)\b""")
@@ -763,26 +788,39 @@ class BotAccessibilityService : AccessibilityService() {
         return null
     }
 
-    // Aucun clic : le bot lit seulement l'état du bouton, c'est toi qui suis le compte
+    // Lecture de l'état + clic automatique sur "Suivre" si bouton présent
     private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
         val handle = expectedHandle ?: return
         val action = findProfileAction(root, handle)
         if (action == null) {
-            note("Profil @$handle non reconnu : en attente de ton suivi")
             return
         }
 
         when {
             matchesLabel(action, requestedLabels) ->
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
+
+            matchesLabel(action, followLabels) -> {
+                // Clic automatique sur "Suivre"
+                if (now - lastFollowClick < 1500L) return
+                lastFollowClick = now
+                followClickTries++
+                if (followClickTries > 5) {
+                    note("Bouton Suivre cliqué plusieurs fois, attente de confirmation")
+                    return
+                }
+                note("Clic sur « Suivre » pour @$handle (essai $followClickTries)")
+                clickNode(action)
+            }
+
             matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
                     if (screenshotRequired) {
-                        note("Abonnement à @$handle détecté : prends ta capture puis reviens")
+                        note("Abonnement à @$handle confirmé : prends ta capture puis reviens")
                     } else {
-                        note("Abonnement à @$handle détecté, retour sur PR.Social")
+                        note("Abonnement à @$handle confirmé, retour sur PR.Social")
                     }
                 }
                 if (!screenshotRequired) returnToPlatform()
@@ -798,7 +836,6 @@ class BotAccessibilityService : AccessibilityService() {
     private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
-    // Retour Android (3 fois), puis relance de Chrome en secours
     private fun returnToPlatform() {
         val now = System.currentTimeMillis()
         if (now - lastReturnAttempt < 1200) return
