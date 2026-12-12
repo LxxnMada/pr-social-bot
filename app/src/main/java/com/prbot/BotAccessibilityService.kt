@@ -857,4 +857,170 @@ class BotAccessibilityService : AccessibilityService() {
         val display = resources.displayMetrics
         val x = display.widthPixels / 2f
         val path = Path().apply {
-            moveTo(x, display.heightPixels
+            moveTo(x, display.heightPixels * 0.35f)
+            lineTo(x, display.heightPixels * 0.80f)
+        }
+
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    // ---------- Fenêtres et titres ----------
+
+    private fun collectHandles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+        if (n == null) return
+        val text = n.text?.toString()?.trim().orEmpty()
+        if (text.startsWith("@") && text.length > 1 && !text.contains(' ')) {
+            val bounds = Rect()
+            n.getBoundsInScreen(bounds)
+            if (bounds.width() > 0) out.add(Pair(bounds.top, text))
+        }
+        for (i in 0 until n.childCount) collectHandles(n.getChild(i), out)
+    }
+
+    private fun rememberHandle(root: AccessibilityNodeInfo) {
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "récompense", anchors)
+        val anchor = anchors.firstOrNull() ?: return
+        val bounds = Rect()
+        anchor.getBoundsInScreen(bounds)
+        val handles = mutableListOf<Pair<Int, String>>()
+        collectHandles(root, handles)
+        val handle = handles.filter { it.first < bounds.top }.maxByOrNull { it.first } ?: return
+        BotState.skip(handle.second, this)
+    }
+
+    private fun closeSheet(root: AccessibilityNodeInfo) {
+        val now = System.currentTimeMillis()
+        if (now - lastClose < 1500) return
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "récompense", anchors)
+        val anchor = anchors.firstOrNull() ?: return
+
+        lastClose = now
+        val bounds = Rect()
+        anchor.getBoundsInScreen(bounds)
+        val width = resources.displayMetrics.widthPixels
+        tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
+    }
+
+    private val titleRegex =
+        Regex("^(abonnement|j'aime|commentaire|vue|vues|partage|like|follow)\\w* sur .+")
+
+    private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+        if (n == null) return
+        val text = n.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty() && titleRegex.matches(norm(text))) {
+            val bounds = Rect()
+            n.getBoundsInScreen(bounds)
+            out.add(Pair(bounds.top, text))
+        }
+        for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
+    }
+
+    private fun sheetTitle(root: AccessibilityNodeInfo): String? {
+        return try {
+            val anchors = mutableListOf<AccessibilityNodeInfo>()
+            findAll(root, "récompense", anchors)
+            val anchor = anchors.firstOrNull() ?: return null
+            val bounds = Rect()
+            anchor.getBoundsInScreen(bounds)
+            val titles = mutableListOf<Pair<Int, String>>()
+            collectTitles(root, titles)
+            titles.filter { it.first < bounds.top }.maxByOrNull { it.first }?.second
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ---------- Lecture, clics et gestes ----------
+
+    private fun norm(s: String?): String =
+        (s ?: "").lowercase().replace('\u2019', '\'').replace('\u2018', '\'')
+
+    private fun findAll(n: AccessibilityNodeInfo?, text: String, out: MutableList<AccessibilityNodeInfo>) {
+        if (n == null) return
+        val target = norm(text)
+        if (norm(n.text?.toString()).contains(target) ||
+            norm(n.contentDescription?.toString()).contains(target)
+        ) out.add(n)
+
+        for (i in 0 until n.childCount) findAll(n.getChild(i), text, out)
+    }
+
+    private fun has(root: AccessibilityNodeInfo, text: String): Boolean =
+        try {
+            val nodes = mutableListOf<AccessibilityNodeInfo>()
+            findAll(root, text, nodes)
+            nodes.isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+
+    private fun clickText(root: AccessibilityNodeInfo, text: String): Boolean {
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            findAll(root, text, nodes)
+        } catch (_: Exception) {
+            return false
+        }
+
+        for (node in nodes) {
+            if (clickNode(node)) return true
+        }
+        return false
+    }
+
+    private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = n
+        while (cur != null) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            cur = cur.parent
+        }
+
+        val bounds = Rect()
+        n.getBoundsInScreen(bounds)
+        return bounds.width() > 0 && bounds.height() > 0 &&
+            tap(bounds.exactCenterX(), bounds.exactCenterY())
+    }
+
+    private fun jitter(base: Long, pct: Int): Long {
+        if (pct <= 0) return 0
+        val delta = base * pct / 100
+        return Random.nextLong(-delta, delta + 1)
+    }
+
+    private fun tap(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {
+        running = false
+    }
+
+    override fun onDestroy() {
+        running = false
+        hideBubble()
+        handler.removeCallbacksAndMessages(null)
+        instance = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val IDLE_MS = 20 * 60_000L
+        private const val FOLLOW_TIMEOUT_MS = 3 * 60_000L
+        private const val FOLLOW_TIMEOUT_SHOT_MS = 6 * 60_000L
+        private const val INSTAGRAM_PACKAGE = "com.instagram.android"
+
+        var instance: BotAccessibilityService? = null
+            private set
+    }
+}
