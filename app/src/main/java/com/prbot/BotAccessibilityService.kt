@@ -53,6 +53,9 @@ class BotAccessibilityService : AccessibilityService() {
     private var cancelTries = 0
     private var lastCancel = 0L
     private var lastSubmit = 0L
+    private var lastOpenPicker = 0L
+    private var lastPick = 0L
+    private var pickedImage = false
 
     private var nextTries = 0
     private var lastNextClick = 0L
@@ -84,6 +87,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun resetFollowState() {
+        pickedImage = false
         linkClicked = false
         linkClickedAt = 0L
         sheetPkg = ""
@@ -358,11 +362,16 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Sur PR.Social avec une tâche suivie
+                // Sur PR.Social (ou dans le sélecteur de photos) avec une tâche suivie
         if (linkClicked) {
             if (pkg == sheetPkg) {
                 if (screenshotRequired) {
-                    submitScreenshotTask(root, now)
+                    if (has(root, "Changer")) {
+                        submitScreenshotTask(root, now)
+                    } else if (followConfirmed) {
+                        pickedImage = false
+                        openScreenshotPicker(root, now)
+                    }
                 } else if (followConfirmed && has(root, "Vérifier mon")) {
                     if (findProfileLink(root)?.second != expectedHandle) {
                         stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
@@ -370,6 +379,8 @@ class BotAccessibilityService : AccessibilityService() {
                     }
                     if (clickText(root, "Vérifier mon")) recordVerification(now)
                 }
+            } else if (screenshotRequired && followConfirmed) {
+                pickLatestScreenshot(root, now)
             }
             return
         }
@@ -551,12 +562,10 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     // ---------- Tâche à capture : envoi après ta capture ----------
-
-    private val submitLabels = listOf("Envoyer", "Soumettre", "Terminer", "Vérifier mon")
+    private val submitLabels = listOf("Envoyer pour vérification", "Envoyer", "Soumettre", "Vérifier mon")
 
     private fun submitScreenshotTask(root: AccessibilityNodeInfo, now: Long) {
-        // Tant que tu n'as pas ajouté ta capture (bouton « Changer » absent), on attend
-        if (!has(root, "Changer")) return
+        if (!followConfirmed) return
         if (now - lastSubmit < 2000L) return
         lastSubmit = now
 
@@ -566,12 +575,65 @@ class BotAccessibilityService : AccessibilityService() {
         }
         for (label in submitLabels) {
             if (has(root, label)) {
-                note("Capture ajoutée : clic sur « $label »")
+                note("Capture jointe : clic sur « $label »")
                 if (clickText(root, label)) recordVerification(now)
                 return
             }
         }
-        note("Capture ajoutée, mais bouton d'envoi inconnu : envoie une capture de cet écran")
+        note("Capture jointe, mais bouton d'envoi introuvable")
+    }
+
+    // Ouvre le sélecteur de fichier depuis le bouton « Ajouter une capture d'écran »
+    private fun openScreenshotPicker(root: AccessibilityNodeInfo, now: Long) {
+        if (now - lastOpenPicker < 3000L) return
+        if (!has(root, "Ajouter une capture")) return
+        lastOpenPicker = now
+        note("Ouverture du sélecteur de capture")
+        clickText(root, "Ajouter une capture")
+    }
+
+    // Dans le sélecteur Android : choisit la première image (la plus récente), puis confirme
+    private fun pickLatestScreenshot(root: AccessibilityNodeInfo, now: Long) {
+        if (now - lastPick < 1500L) return
+        lastPick = now
+
+        if (pickedImage) {
+            for (label in listOf("Ajouter", "Terminé", "Sélectionner", "Done", "Add", "Select", "Ouvrir")) {
+                if (has(root, label) && clickText(root, label)) {
+                    note("Capture confirmée (« $label »)")
+                    return
+                }
+            }
+            return
+        }
+
+        val items = mutableListOf<Rect>()
+        collectPickerItems(root, items)
+        val first = items.minWithOrNull(compareBy<Rect>({ it.top }, { it.left }))
+        if (first == null) {
+            note("Sélecteur : aucune image trouvée")
+            return
+        }
+        pickedImage = true
+        note("Sélecteur : image la plus récente choisie")
+        tap(first.exactCenterX(), first.exactCenterY())
+    }
+
+    private fun collectPickerItems(n: AccessibilityNodeInfo?, out: MutableList<Rect>) {
+        if (n == null) return
+        val cls = n.className?.toString().orEmpty()
+        val desc = norm(n.contentDescription?.toString())
+        val txt = norm(n.text?.toString())
+        val looksLikeImage = cls.contains("ImageView") || "screenshot" in txt ||
+            "capture" in txt || "photo" in desc || "capture" in desc || "image" in desc
+        if (n.isVisibleToUser && looksLikeImage) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val minSize = (resources.displayMetrics.widthPixels * 0.12f).toInt()
+            val belowBar = r.top > resources.displayMetrics.heightPixels * 0.12f
+            if (r.width() >= minSize && r.height() >= minSize && belowBar) out.add(r)
+        }
+        for (i in 0 until n.childCount) collectPickerItems(n.getChild(i), out)
     }
 
     // ---------- Tâche suivante : 3 méthodes en alternance ----------
