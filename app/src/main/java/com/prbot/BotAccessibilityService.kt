@@ -659,6 +659,7 @@ private fun tick() {
                 }
                 returnToPlatform()
             }
+            }
             !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
                 followAttempted = true
                 if (clickProfileAction(action, header)) {
