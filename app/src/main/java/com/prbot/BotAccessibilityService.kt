@@ -653,11 +653,7 @@ private fun tick() {
                     followConfirmed = true
                     lastProgress = now
                     note("Abonnement à @$handle détecté, retour sur PR.Social")
-                }
-                returnToPlatform()
-            }
-        }
-         !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
+                    !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
                 followAttempted = true
                 if (clickProfileAction(action, header)) {
                     note("Clic sur Suivre envoyé pour @$handle")
@@ -665,6 +661,10 @@ private fun tick() {
                     note("Bouton Suivre non cliquable : appuie manuellement sur le profil")
                 }
             }
+                }
+                returnToPlatform()
+            }
+        }
     }
 
     private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
