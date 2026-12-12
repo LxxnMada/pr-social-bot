@@ -650,7 +650,6 @@ private fun tick() {
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
             }
 
-            matchesLabel(action, followedLabels) -> {
         matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
@@ -659,7 +658,7 @@ private fun tick() {
                 }
                 returnToPlatform()
             }
-            }
+            
             !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
                 followAttempted = true
                 if (clickProfileAction(action, header)) {
@@ -668,9 +667,8 @@ private fun tick() {
                     note("Bouton Suivre non cliquable : appuie manuellement sur le profil")
                 }
             }
+        
         }
-        }
-}
 
     private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) {
