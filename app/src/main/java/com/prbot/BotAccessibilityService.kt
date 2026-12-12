@@ -44,6 +44,12 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
 
+    // Retour post-soumission (3 BACK depuis PR.Social)
+    private var postSubmitBackTries = 0
+    private var lastPostSubmitBack = 0L
+    private var postSubmitActive = false
+    private var submittedAt = 0L
+
     private var lastRefresh = 0L
     private var refreshGap = 6000L
     private var lastClose = 0L
@@ -57,8 +63,9 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastPick = 0L
     private var pickedImage = false
     private var imageTapAt = 0L
+    private var imageTapTries = 0
+    private var lastConfirmTry = 0L
 
-    // Nouveau : suivi du clic "Suivre" sur Instagram
     private var lastFollowClick = 0L
     private var followClickTries = 0
 
@@ -94,6 +101,8 @@ class BotAccessibilityService : AccessibilityService() {
     private fun resetFollowState() {
         pickedImage = false
         imageTapAt = 0L
+        imageTapTries = 0
+        lastConfirmTry = 0L
         linkClicked = false
         linkClickedAt = 0L
         sheetPkg = ""
@@ -105,6 +114,13 @@ class BotAccessibilityService : AccessibilityService() {
         returnAttempts = 0
         lastFollowClick = 0L
         followClickTries = 0
+        submittedAt = 0L
+    }
+
+    private fun resetPostSubmitBack() {
+        postSubmitBackTries = 0
+        lastPostSubmitBack = 0L
+        postSubmitActive = false
     }
 
     fun startBot() {
@@ -113,6 +129,7 @@ class BotAccessibilityService : AccessibilityService() {
         running = true
         cycleCount = 0
         resetFollowState()
+        resetPostSubmitBack()
         abandoning = false
         retryCount = 0
         cancelTries = 0
@@ -342,6 +359,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Délai de secours
         val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
         if (linkClicked && now - linkClickedAt > limit) {
             note("Tâche non terminée dans le délai : abandon")
@@ -349,6 +367,34 @@ class BotAccessibilityService : AccessibilityService() {
             resetFollowState()
             abandoning = true
             if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
+        // ============================================================
+        // Bouton « Envoyer pour vérification » présent dans la sheet :
+        // on NE re-clique PAS sur le lien. On envoie, puis on déclenche
+        // les 3 retours.
+        // ============================================================
+        if (linkClicked && pkg == sheetPkg && has(root, "Envoyer pour vérification")) {
+            if (screenshotRequired && followConfirmed) {
+                submitScreenshotTask(root, now)
+            }
+            return
+        }
+
+        // Après soumission : 3 retours pour sortir de la sheet
+        if (postSubmitActive && pkg == sheetPkg) {
+            if (now - lastPostSubmitBack < 900L) return
+            if (postSubmitBackTries >= 3) {
+                resetPostSubmitBack()
+                BotState.status = "En cours"
+                note("Retour à la liste des tâches")
+                return
+            }
+            lastPostSubmitBack = now
+            postSubmitBackTries++
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            note("Retour post-envoi ($postSubmitBackTries/3)")
             return
         }
 
@@ -369,11 +415,13 @@ class BotAccessibilityService : AccessibilityService() {
         if (linkClicked) {
             if (pkg == sheetPkg) {
                 if (screenshotRequired) {
+                    // Sheet avec capture déjà jointe (bouton "Changer" présent)
                     if (has(root, "Changer")) {
                         submitScreenshotTask(root, now)
                     } else if (followConfirmed) {
                         pickedImage = false
                         imageTapAt = 0L
+                        imageTapTries = 0
                         openScreenshotPicker(root, now)
                     }
                 } else if (followConfirmed && has(root, "Vérifier mon")) {
@@ -406,6 +454,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Titre : uniquement « Abonnement sur Instagram »
         val title = sheetTitle(root)
         if (title != null && !norm(title).contains("abonnement sur instagram")) {
             if (has(root, "Oui, annuler")) {
@@ -481,6 +530,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Feuille « En cours » : ouverture du lien du profil
         if (has(root, "instagram.com") &&
             (has(root, "Vérifier mon") || has(root, "Ajouter une capture") ||
                 has(root, "Ajoutez une capture"))
@@ -497,6 +547,7 @@ class BotAccessibilityService : AccessibilityService() {
 
             if (clickNode(linkNode)) {
                 resetFollowState()
+                resetPostSubmitBack()
                 screenshotRequired = needsShot
                 currentReward = reward
                 expectedHandle = handle
@@ -535,7 +586,6 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun recordVerification(now: Long) {
-        resetFollowState()
         cycleCount++
         BotState.verified++
         BotState.earned += currentReward
@@ -544,6 +594,14 @@ class BotAccessibilityService : AccessibilityService() {
         currentReward = 0.0
         verifiedSinceBreak++
         lastProgress = now
+        submittedAt = now
+
+        // On NE réinitialise PAS linkClicked tout de suite :
+        // on garde le flag pour éviter de re-cliquer sur le lien.
+        // On lance les 3 retours post-envoi (déclenchés au prochain tick).
+        postSubmitActive = true
+        postSubmitBackTries = 0
+        lastPostSubmitBack = 0L
 
         val cfg = config
         val max = cfg?.maxCycles ?: 0
@@ -561,7 +619,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     // ---------- Tâche à capture ----------
-    private val submitLabels = listOf("Envoyer pour vérification", "Envoyer", "Soumettre", "Vérifier mon")
+    private val submitLabels = listOf("Envoyer pour vérification", "Envoyer", "Soumettre")
 
     private fun submitScreenshotTask(root: AccessibilityNodeInfo, now: Long) {
         if (!followConfirmed) return
@@ -575,7 +633,10 @@ class BotAccessibilityService : AccessibilityService() {
         for (label in submitLabels) {
             if (has(root, label)) {
                 note("Capture jointe : clic sur « $label »")
-                if (clickText(root, label)) recordVerification(now)
+                if (clickText(root, label)) {
+                    recordVerification(now)
+                    // On ne reset pas linkClicked ici : les 3 retours s'en occupent
+                }
                 return
             }
         }
@@ -590,20 +651,23 @@ class BotAccessibilityService : AccessibilityService() {
         clickText(root, "Ajouter une capture")
     }
 
-    // Dans le sélecteur Android : choisit l'image la plus récente (en haut à gauche)
-    // puis appuie sur OK / Ajouter / Terminé pour valider
+    // ---------- Sélecteur : plus récente + OK ----------
+
     private fun pickLatestScreenshot(root: AccessibilityNodeInfo, now: Long) {
-        if (now - lastPick < 1200L) return
+        if (now - lastPick < 800L) return
         lastPick = now
 
-        // 1) Si une image a déjà été tapée, on cherche le bouton de validation
+        // 1) Si une image a déjà été tapée, on cherche le bouton de confirmation
         if (pickedImage) {
-            if (now - imageTapAt < 600L) return
+            if (now - imageTapAt < 700L) return
+            if (now - lastConfirmTry < 800L) return
+            lastConfirmTry = now
+
             val confirmLabels = listOf(
                 "OK", "Ok", "ok",
                 "Ajouter", "Ajoutez", "Terminé", "Terminer", "Valider", "Confirmer",
-                "Sélectionner", "Choisir",
-                "Done", "Add", "Select", "Confirm", "Open", "Ouvrir"
+                "Sélectionner", "Choisir", "Utiliser",
+                "Done", "Add", "Select", "Confirm", "Open", "Ouvrir", "Use"
             )
             for (label in confirmLabels) {
                 if (has(root, label) && clickText(root, label)) {
@@ -611,23 +675,31 @@ class BotAccessibilityService : AccessibilityService() {
                     return
                 }
             }
+
+            // Aucun bouton trouvé : on retente le tap sur l'image (max 3 fois)
+            imageTapTries++
+            if (imageTapTries >= 3) {
+                note("Sélecteur : aucun bouton OK trouvé, on retape l'image")
+                pickedImage = false
+                imageTapTries = 0
+            }
             return
         }
 
-        // 2) Sinon on cherche la vignette la plus récente et on tape dessus
+        // 2) Cherche la vignette la plus récente (coin haut-gauche)
         val items = mutableListOf<Rect>()
         collectPickerItems(root, items)
         if (items.isEmpty()) {
             note("Sélecteur : aucune image trouvée")
             return
         }
-        // Le plus récent = coin supérieur gauche de la grille (top minimal, puis left minimal)
         val first = items.minWithOrNull(
             compareBy<Rect>({ it.top }, { it.left })
         ) ?: return
 
         pickedImage = true
         imageTapAt = now
+        imageTapTries = 0
         note("Sélecteur : image la plus récente sélectionnée")
         tap(first.exactCenterX(), first.exactCenterY())
     }
@@ -639,7 +711,6 @@ class BotAccessibilityService : AccessibilityService() {
         val txt = norm(n.text?.toString())
         val resId = n.viewIdResourceName.orEmpty().lowercase()
 
-        // Exclut les dossiers / boutons de navigation pour ne garder que les vignettes photo
         val isFolder = "folder" in resId || "album" in resId || "dossier" in txt
         val looksLikeImage = !isFolder && (
             cls.contains("ImageView") ||
@@ -788,20 +859,16 @@ class BotAccessibilityService : AccessibilityService() {
         return null
     }
 
-    // Lecture de l'état + clic automatique sur "Suivre" si bouton présent
     private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
         val handle = expectedHandle ?: return
         val action = findProfileAction(root, handle)
-        if (action == null) {
-            return
-        }
+        if (action == null) return
 
         when {
             matchesLabel(action, requestedLabels) ->
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
 
             matchesLabel(action, followLabels) -> {
-                // Clic automatique sur "Suivre"
                 if (now - lastFollowClick < 1500L) return
                 lastFollowClick = now
                 followClickTries++
