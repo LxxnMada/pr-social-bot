@@ -35,6 +35,10 @@ class BotAccessibilityService : AccessibilityService() {
     private var expectedHandle: String? = null
     private var followAttempted = false
     private var followConfirmed = false
+    private var screenshotRequired = false
+    private var screenshotPending = false
+    private var screenshotSession = 0L
+    
 
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
@@ -76,6 +80,10 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun resetFollowState() {
+       screenshotRequired = has(root, "Ajoutez une capture")
+       screenshotRequired = false
+       screenshotPending = false
+       screenshotSession++
         linkClicked = false
         sheetPkg = ""
         expectedHandle = null
@@ -393,7 +401,7 @@ private fun tick() {
 
     retryCount = 0
 
-    if (has(root, "n'est plus active") || has(root, "Ajoutez une capture")) {
+    if (has(root, "n'est plus active")) {
         rememberHandle(root)
 
         if (has(root, "n'est plus active") || cancelTries > 6) {
@@ -643,23 +651,156 @@ private fun tick() {
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
             }
             matchesLabel(action, followedLabels) -> {
-                if (!followConfirmed) {
-                    followConfirmed = true
-                    lastProgress = now
-                    note("Abonnement à @$handle détecté, retour sur PR.Social")
-                }
-                returnToPlatform()
+    if (screenshotRequired && !followConfirmed) {
+        if (screenshotPending) return
+
+        screenshotPending = true
+        val session = screenshotSession
+
+        captureInstagramWindow(root.windowId) { saved ->
+            // Ignore le résultat si le bot a été arrêté ou redémarré.
+            if (!running || session != screenshotSession) {
+                return@captureInstagramWindow
             }
-            !followAttempted && matchesLabel(action, followLabels) && action.isEnabled -> {
-                followAttempted = true
-                if (clickProfileAction(action, header)) {
-                    note("Clic sur Suivre envoyé pour @$handle")
-                } else {
-                    note("Bouton Suivre non cliquable : appuie manuellement sur le profil")
-                }
+
+            screenshotPending = false
+            if (!saved) {
+                stopWithAlert("Capture impossible : fais-la manuellement")
+                return@captureInstagramWindow
             }
+
+            followConfirmed = true
+            lastProgress = System.currentTimeMillis()
+            // La tâche demande une pièce jointe : ne pas la vérifier sans image.
+            stopWithAlert("Capture enregistrée. Reviens sur PR.Social et joins-la.")
         }
+        return
     }
+
+    if (!followConfirmed) {
+        followConfirmed = true
+        lastProgress = now
+        note("Abonnement à @$handle détecté, retour sur PR.Social")
+    }private fun captureInstagramWindow(windowId: Int, done: (Boolean) -> Unit) {
+    if (Build.VERSION.SDK_INT < 30) {
+        done(false)
+        return
+    }
+
+    val overlay = bubble
+    val previousVisibility = overlay?.visibility
+    val session = screenshotSession
+
+    fun isStillOnProfileWindow(): Boolean {
+        val active = rootInActiveWindow ?: return false
+        return running && session == screenshotSession &&
+            active.windowId == windowId &&
+            active.packageName?.toString() == INSTAGRAM_PACKAGE
+    }
+
+    fun finish(saved: Boolean) {
+        if (previousVisibility != null) overlay?.visibility = previousVisibility
+        done(saved)
+    }
+
+    if (!isStillOnProfileWindow()) {
+        done(false)
+        return
+    }
+
+    overlay?.visibility = android.view.View.INVISIBLE
+
+    // Laisse Android redessiner l'écran sans la bulle.
+    // Ce délai ne dépend pas du Handler que stopBot() vide.
+    Handler(Looper.getMainLooper()).postDelayed({
+        if (!isStillOnProfileWindow()) {
+            finish(false)
+            return@postDelayed
+        }
+
+        try {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val buffer = result.hardwareBuffer
+                        val saved = try {
+                            if (!isStillOnProfileWindow()) {
+                                false
+                            } else {
+                                val hardwareBitmap = android.graphics.Bitmap.wrapHardwareBuffer(
+                                    buffer, result.colorSpace
+                                )
+                                if (hardwareBitmap == null) {
+                                    false
+                                } else {
+                                    try {
+                                        val bitmap = hardwareBitmap.copy(
+                                            android.graphics.Bitmap.Config.ARGB_8888, false
+                                        )
+                                        if (bitmap == null) false
+                                        else try {
+                                            saveScreenshotToGallery(bitmap)
+                                        } finally {
+                                            bitmap.recycle()
+                                        }
+                                    } finally {
+                                        hardwareBitmap.recycle()
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            false
+                        } finally {
+                            buffer.close()
+                        }
+                        finish(saved)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        note("Capture Android indisponible : $errorCode")
+                        finish(false)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            finish(false)
+        }
+    }, 350L)
+}
+
+private fun saveScreenshotToGallery(bitmap: android.graphics.Bitmap): Boolean {
+    val values = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+            "PR-capture-${System.currentTimeMillis()}.png")
+        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
+        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/PR Bot")
+        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+
+    val uri = contentResolver.insert(
+        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+    ) ?: return false
+
+    var saved = false
+    try {
+        val written = contentResolver.openOutputStream(uri)?.use { output ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)
+        } == true
+
+        if (written) {
+            val ready = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            saved = contentResolver.update(uri, ready, null, null) > 0
+        }
+        return saved
+    } finally {
+        if (!saved) contentResolver.delete(uri, null, null)
+    }
+}
+
 
     private val blockTexts = listOf(
         "action bloquée", "action blocked", "réessayez plus tard", "try again later",
