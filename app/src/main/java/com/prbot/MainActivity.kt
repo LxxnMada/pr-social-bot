@@ -41,6 +41,9 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed(this, 1000)
         }
     }
+    if (Build.VERSION.SDK_INT >= 33) {
+    requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1001)
+}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
