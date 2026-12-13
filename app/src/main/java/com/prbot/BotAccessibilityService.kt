@@ -23,6 +23,10 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.random.Random
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 
 class BotAccessibilityService : AccessibilityService() {
 
@@ -127,6 +131,7 @@ class BotAccessibilityService : AccessibilityService() {
         followClickTries = 0
         submittedAt = 0L
         lastPostSubmitPendingAt = 0L
+        cancelCaptureNotification()
     }
 
     private fun resetPostSubmit() {
@@ -137,6 +142,7 @@ class BotAccessibilityService : AccessibilityService() {
         lastPostSubmitBack = 0L
         postSubmitArmed = false
         lastPostSubmitPendingAt = 0L
+        cancelCaptureNotification()
     }
 
     private fun resetStartGuard() {
@@ -219,6 +225,75 @@ class BotAccessibilityService : AccessibilityService() {
         if (now - lastDebug < 3000) return
         lastDebug = now
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+    // ---------- Notification « capture requise » ----------
+
+    private fun notifyCaptureNeeded(handle: String) {
+        // Vibration : pattern court et insistant (2 secondes)
+        try {
+            val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
+            val pattern = longArrayOf(0, 400, 200, 400, 200, 400, 200, 400)
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                v.vibrate(pattern, -1)
+            }
+        } catch (_: Exception) {}
+    
+        // Toast visible (au cas où l'utilisateur regarde l'écran)
+        Toast.makeText(this, "📸 Capture requise pour @$handle", Toast.LENGTH_LONG).show()
+    
+        // Notification système (visible même si l'app est en arrière-plan)
+        try {
+            val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            createCaptureChannel(mgr)
+    
+            val intent = packageManager.getLaunchIntentForPackage(packageName)
+            val pi = if (Build.VERSION.SDK_INT >= 23) {
+                PendingIntent.getActivity(
+                    this, 0, intent ?: Intent(),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getActivity(
+                    this, 0, intent ?: Intent(),
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            }
+    
+            val builder = if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(this, CAPTURE_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+    
+            val notif = builder
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setContentTitle("📸 Capture requise")
+                .setContentText("Prends la capture d'écran du profil @$handle puis reviens")
+                .setPriority(Notification.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+    
+            mgr.notify(CAPTURE_NOTIFICATION_ID, notif)
+        } catch (_: Exception) {}
+    }
+    
+    private fun createCaptureChannel(mgr: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                CAPTURE_CHANNEL_ID,
+                "Capture requise",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerte lorsqu'une capture d'écran est nécessaire"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 400, 200, 400, 200, 400, 200, 400)
+            }
+            mgr.createNotificationChannel(channel)
+        }
     }
 
     // ---------- Bulle flottante ----------
@@ -779,7 +854,12 @@ class BotAccessibilityService : AccessibilityService() {
 
     // ---------- Tâche à capture ----------
     private val submitLabels = listOf("Envoyer pour vérification", "Envoyer", "Soumettre")
-
+    private fun cancelCaptureNotification() {
+    try {
+        val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        mgr.cancel(CAPTURE_NOTIFICATION_ID)
+    } catch (_: Exception) {}
+}
     private fun submitScreenshotTask(root: AccessibilityNodeInfo, now: Long) {
         if (!followConfirmed) return
         if (now - lastSubmit < 2000L) return
@@ -792,6 +872,16 @@ class BotAccessibilityService : AccessibilityService() {
         for (label in submitLabels) {
             if (has(root, label)) {
                 note("Envoi : clic sur « $label »")
+                for (label in submitLabels) {
+    if (has(root, label)) {
+        note("Envoi : clic sur « $label »")
+        if (clickText(root, label)) {
+            cancelCaptureNotification()   // ← ajout
+            recordVerification(now)
+        }
+        return
+    }
+}
                 if (clickText(root, label)) {
                     recordVerification(now)
                 }
@@ -1035,12 +1125,14 @@ class BotAccessibilityService : AccessibilityService() {
                 clickNode(action)
             }
 
-            matchesLabel(action, followedLabels) -> {
+                        matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
                     if (screenshotRequired) {
                         note("Abonnement à @$handle confirmé : prends ta capture puis reviens")
+                        // 🔔 Alerte immédiate à l'utilisateur
+                        notifyCaptureNeeded(handle)
                     } else {
                         note("Abonnement à @$handle confirmé, retour sur PR.Social")
                     }
@@ -1347,6 +1439,8 @@ class BotAccessibilityService : AccessibilityService() {
         private const val FOLLOW_TIMEOUT_MS = 3 * 60_000L
         private const val FOLLOW_TIMEOUT_SHOT_MS = 6 * 60_000L
         private const val INSTAGRAM_PACKAGE = "com.instagram.android"
+        private const val CAPTURE_CHANNEL_ID = "capture_needed"
+        private const val CAPTURE_NOTIFICATION_ID = 4242
 
         var instance: BotAccessibilityService? = null
             private set
