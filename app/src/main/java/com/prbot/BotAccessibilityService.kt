@@ -44,9 +44,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
 
-    // Phase post-soumission :
-    //  - nextTaskClicked : on a cliqué « Tâche suivante »
-    //  - triple BACK : UNIQUEMENT si screenshotRequired (tâche avec capture)
+    // Phase post-soumission
     private var postSubmitActive = false
     private var nextTaskClicked = false
     private var lastNextTaskClick = 0L
@@ -54,6 +52,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var postSubmitBackTries = 0
     private var lastPostSubmitBack = 0L
     private var postSubmitArmed = false
+    private var lastPostSubmitPendingAt = 0L
 
     private var lastRefresh = 0L
     private var refreshGap = 6000L
@@ -82,6 +81,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var startClickTries = 0
     private var sameSheetOpenCount = 0
     private var lastSheetOpenAt = 0L
+    private var lastStartSheetIdentity: String = ""
 
     private var currentReward = 0.0
     private var verifiedSinceBreak = 0
@@ -126,6 +126,7 @@ class BotAccessibilityService : AccessibilityService() {
         lastFollowClick = 0L
         followClickTries = 0
         submittedAt = 0L
+        lastPostSubmitPendingAt = 0L
     }
 
     private fun resetPostSubmit() {
@@ -135,6 +136,7 @@ class BotAccessibilityService : AccessibilityService() {
         postSubmitBackTries = 0
         lastPostSubmitBack = 0L
         postSubmitArmed = false
+        lastPostSubmitPendingAt = 0L
     }
 
     private fun resetStartGuard() {
@@ -142,6 +144,7 @@ class BotAccessibilityService : AccessibilityService() {
         startClickTries = 0
         sameSheetOpenCount = 0
         lastSheetOpenAt = 0L
+        lastStartSheetIdentity = ""
     }
 
     fun startBot() {
@@ -395,12 +398,16 @@ class BotAccessibilityService : AccessibilityService() {
 
         // ============================================================
         // PHASE POST-SOUMISSION
-        //  1) clic sur « Tâche suivante »
+        //  1) clic sur « Tâche suivante » (avec gestion du toast temporaire)
         //  2) triple BACK UNIQUEMENT si la tâche comportait une capture
         // ============================================================
         if (postSubmitActive) {
+            // Texte temporaire qui remplace le bouton « Tâche suivante » pendant la soumission
+            val pendingToast = has(root, "envoyé pour vérification")
+
             if (!nextTaskClicked) {
-                if (has(root, "Tâche suivante")) {
+                // 1) Bouton « Tâche suivante » présent ET pas masqué par le toast
+                if (has(root, "Tâche suivante") && !pendingToast) {
                     if (now - lastNextTaskClick < 1500L) return
                     lastNextTaskClick = now
                     note("Clic sur « Tâche suivante »")
@@ -413,8 +420,15 @@ class BotAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // Sheet refermée sans « Tâche suivante » : on continue
-                if (now - submittedAt > 2500L) {
+                // 2) « envoyé pour vérification » visible → patienter, réarmer le timer
+                if (pendingToast) {
+                    lastPostSubmitPendingAt = now
+                    return
+                }
+
+                // 3) Timeout de secours : on n'a plus vu le toast depuis > 5000 ms
+                if (now - lastPostSubmitPendingAt > 5000L) {
+                    note("Bouton « Tâche suivante » introuvable : on continue")
                     nextTaskClicked = true
                     postSubmitArmed = false
                 }
@@ -663,8 +677,27 @@ class BotAccessibilityService : AccessibilityService() {
 
     // ---------- Anti-boucle sur « Commencer » ----------
 
+    private fun sheetIdentity(root: AccessibilityNodeInfo): String {
+        val title = sheetTitle(root) ?: ""
+        val handle = findProfileLink(root)?.second ?: ""
+        return "$title|$handle"
+    }
+
     private fun handleStartButton(root: AccessibilityNodeInfo, now: Long) {
-        if (now - lastSheetOpenAt > 4000L) {
+        // Reset automatique si changement de contexte (plus de 8 s sans clic)
+        if (now - lastStartClick > 8000L) {
+            startClickTries = 0
+            sameSheetOpenCount = 0
+            lastStartSheetIdentity = ""
+        }
+
+        val identity = sheetIdentity(root)
+        if (identity != lastStartSheetIdentity) {
+            lastStartSheetIdentity = identity
+            startClickTries = 0
+            sameSheetOpenCount = 0
+            lastSheetOpenAt = now
+        } else if (now - lastSheetOpenAt > 4000L) {
             lastSheetOpenAt = now
             sameSheetOpenCount++
         }
@@ -673,24 +706,33 @@ class BotAccessibilityService : AccessibilityService() {
         lastStartClick = now
         startClickTries++
 
-        if (sameSheetOpenCount >= 3 || startClickTries >= 4) {
-            note("Anti-boucle : tap forcé sur Commencer (essai $startClickTries)")
-            val ok = tapText(root, "Commencer") || clickText(root, "Commencer")
-            if (!ok) {
-                val d = resources.displayMetrics
-                tap(d.widthPixels / 2f, d.heightPixels * 0.88f)
-            }
-            if (startClickTries >= 6) {
-                note("Abandon de la tâche : Commencer inopérant")
-                rememberHandle(root)
-                closeSheet(root)
-                resetStartGuard()
-            }
-        } else {
+        // 1) Tentative normale : recherche du nœud cliquable
+        if (startClickTries <= 3) {
             note("Commencer cliqué (essai $startClickTries)")
-            if (!clickText(root, "Commencer")) {
-                tapText(root, "Commencer")
+            if (clickText(root, "Commencer")) return
+            if (tapText(root, "Commencer")) return
+        }
+
+        // 2) Tentative ciblée : bounds réels du nœud « Commencer »
+        if (startClickTries <= 5) {
+            val nodes = mutableListOf<AccessibilityNodeInfo>()
+            findAll(root, "Commencer", nodes)
+            val visible = nodes.firstOrNull { it.isVisibleToUser }
+            if (visible != null) {
+                val r = Rect()
+                visible.getBoundsInScreen(r)
+                note("Anti-boucle : tap ciblé sur Commencer")
+                tap(r.exactCenterX(), r.exactCenterY())
+                return
             }
+        }
+
+        // 3) Dernier recours : la même sheet revient en boucle → fermer et retenter
+        if (sameSheetOpenCount >= 3 || startClickTries >= 6) {
+            note("Commencer inopérant : fermeture de la sheet pour retenter")
+            rememberHandle(root)
+            closeSheet(root)
+            resetStartGuard()
         }
     }
 
@@ -704,6 +746,7 @@ class BotAccessibilityService : AccessibilityService() {
         verifiedSinceBreak++
         lastProgress = now
         submittedAt = now
+        lastPostSubmitPendingAt = now
 
         // Phase post-soumission : clic sur « Tâche suivante ».
         // Le triple BACK ne sera exécuté que si screenshotRequired == true.
@@ -713,6 +756,11 @@ class BotAccessibilityService : AccessibilityService() {
         postSubmitBackTries = 0
         lastPostSubmitBack = 0L
         postSubmitArmed = false
+
+        // Reset des compteurs de démarrage après un succès complet
+        startClickTries = 0
+        sameSheetOpenCount = 0
+        lastStartSheetIdentity = ""
 
         val cfg = config
         val max = cfg?.maxCycles ?: 0
@@ -1011,7 +1059,7 @@ class BotAccessibilityService : AccessibilityService() {
         blockTexts.any { has(root, it) }
 
     // Les 3 retours pour revenir sur PR.Social après avoir suivi le profil
-    // (INCHANGÉ — utilisé uniquement pour la tâche sans capture)
+    // (utilisé uniquement pour la tâche sans capture)
     private fun returnToPlatform() {
         val now = System.currentTimeMillis()
         if (now - lastReturnAttempt < 1200) return
@@ -1085,7 +1133,12 @@ class BotAccessibilityService : AccessibilityService() {
         for (node in nodes) {
             val text = norm(rowText(rowOf(node)))
             if (BotState.isSkipped(text)) continue
-            if (clickNode(node)) return true
+            if (clickNode(node)) {
+                startClickTries = 0
+                sameSheetOpenCount = 0
+                lastStartSheetIdentity = ""
+                return true
+            }
         }
         return false
     }
