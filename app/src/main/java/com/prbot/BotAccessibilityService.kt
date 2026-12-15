@@ -2,6 +2,10 @@ package com.prbot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
@@ -23,10 +27,6 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.random.Random
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 
 class BotAccessibilityService : AccessibilityService() {
 
@@ -86,6 +86,12 @@ class BotAccessibilityService : AccessibilityService() {
     private var sameSheetOpenCount = 0
     private var lastSheetOpenAt = 0L
     private var lastStartSheetIdentity: String = ""
+
+    // Anti-boucle "Trouver des tâches similaires"
+    private var lastSimilarClick = 0L
+    private var similarClickTries = 0
+    private var lastSimilarAt = 0L
+    private var lastSimilarReset = 0L
 
     private var currentReward = 0.0
     private var verifiedSinceBreak = 0
@@ -153,6 +159,12 @@ class BotAccessibilityService : AccessibilityService() {
         lastStartSheetIdentity = ""
     }
 
+    private fun resetSimilarGuard() {
+        lastSimilarClick = 0L
+        similarClickTries = 0
+        lastSimilarAt = 0L
+    }
+
     fun startBot() {
         if (running) return
         BotState.load(this)
@@ -161,6 +173,7 @@ class BotAccessibilityService : AccessibilityService() {
         resetFollowState()
         resetPostSubmit()
         resetStartGuard()
+        resetSimilarGuard()
         abandoning = false
         retryCount = 0
         cancelTries = 0
@@ -194,7 +207,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun note(msg: String) {
         val now = System.currentTimeMillis()
-        if (msg == lastNote && now - lastNoteAt < 8000) return
+        if (msg == lastNote && now - lastNoteAt < 3000) return
         lastNote = msg
         lastNoteAt = now
         BotState.log(msg)
@@ -226,10 +239,10 @@ class BotAccessibilityService : AccessibilityService() {
         lastDebug = now
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
+
     // ---------- Notification « capture requise » ----------
 
     private fun notifyCaptureNeeded(handle: String) {
-        // Vibration : pattern court et insistant (2 secondes)
         try {
             val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
             val pattern = longArrayOf(0, 400, 200, 400, 200, 400, 200, 400)
@@ -239,15 +252,13 @@ class BotAccessibilityService : AccessibilityService() {
                 v.vibrate(pattern, -1)
             }
         } catch (_: Exception) {}
-    
-        // Toast visible (au cas où l'utilisateur regarde l'écran)
+
         Toast.makeText(this, "📸 Capture requise pour @$handle", Toast.LENGTH_LONG).show()
-    
-        // Notification système (visible même si l'app est en arrière-plan)
+
         try {
             val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
             createCaptureChannel(mgr)
-    
+
             val intent = packageManager.getLaunchIntentForPackage(packageName)
             val pi = if (Build.VERSION.SDK_INT >= 23) {
                 PendingIntent.getActivity(
@@ -260,14 +271,14 @@ class BotAccessibilityService : AccessibilityService() {
                     PendingIntent.FLAG_UPDATE_CURRENT
                 )
             }
-    
+
             val builder = if (Build.VERSION.SDK_INT >= 26) {
                 Notification.Builder(this, CAPTURE_CHANNEL_ID)
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
             }
-    
+
             val notif = builder
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("📸 Capture requise")
@@ -276,11 +287,11 @@ class BotAccessibilityService : AccessibilityService() {
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
-    
+
             mgr.notify(CAPTURE_NOTIFICATION_ID, notif)
         } catch (_: Exception) {}
     }
-    
+
     private fun createCaptureChannel(mgr: NotificationManager) {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(
@@ -294,6 +305,13 @@ class BotAccessibilityService : AccessibilityService() {
             }
             mgr.createNotificationChannel(channel)
         }
+    }
+
+    private fun cancelCaptureNotification() {
+        try {
+            val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            mgr.cancel(CAPTURE_NOTIFICATION_ID)
+        } catch (_: Exception) {}
     }
 
     // ---------- Bulle flottante ----------
@@ -473,15 +491,11 @@ class BotAccessibilityService : AccessibilityService() {
 
         // ============================================================
         // PHASE POST-SOUMISSION
-        //  1) clic sur « Tâche suivante » (avec gestion du toast temporaire)
-        //  2) triple BACK UNIQUEMENT si la tâche comportait une capture
         // ============================================================
         if (postSubmitActive) {
-            // Texte temporaire qui remplace le bouton « Tâche suivante » pendant la soumission
             val pendingToast = has(root, "envoyé pour vérification")
 
             if (!nextTaskClicked) {
-                // 1) Bouton « Tâche suivante » présent ET pas masqué par le toast
                 if (has(root, "Tâche suivante") && !pendingToast) {
                     if (now - lastNextTaskClick < 1500L) return
                     lastNextTaskClick = now
@@ -495,13 +509,13 @@ class BotAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // 2) « envoyé pour vérification » visible → patienter, réarmer le timer
                 if (pendingToast) {
                     lastPostSubmitPendingAt = now
                     return
                 }
 
-                // 3) Timeout de secours : on n'a plus vu le toast depuis > 5000 ms
+                // Initialisation du timer si jamais fait
+                if (lastPostSubmitPendingAt == 0L) lastPostSubmitPendingAt = submittedAt
                 if (now - lastPostSubmitPendingAt > 5000L) {
                     note("Bouton « Tâche suivante » introuvable : on continue")
                     nextTaskClicked = true
@@ -510,7 +524,7 @@ class BotAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // TÂCHE SANS CAPTURE : pas de triple BACK, on retourne à la liste
+            // TÂCHE SANS CAPTURE
             if (!screenshotRequired) {
                 resetPostSubmit()
                 resetFollowState()
@@ -556,7 +570,7 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // ============================================================
-        // Bouton « Envoyer pour vérification » présent → on envoie
+        // Bouton « Envoyer pour vérification » présent
         // ============================================================
         if (linkClicked && pkg == sheetPkg && has(root, "Envoyer pour vérification")) {
             if (followConfirmed) submitScreenshotTask(root, now)
@@ -682,6 +696,14 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
+        // ============================================================
+        // "Trouver des tâches similaires" — fenêtre d'abonnements
+        // ============================================================
+        if (has(root, "Trouver des tâches similaires")) {
+            handleSimilarTasksButton(root, now)
+            return
+        }
+
         if (has(root, "places sont prises") && has(root, "Tâche suivante")) {
             nextTask(root)
             return
@@ -713,6 +735,7 @@ class BotAccessibilityService : AccessibilityService() {
                 resetFollowState()
                 resetPostSubmit()
                 resetStartGuard()
+                resetSimilarGuard()
                 screenshotRequired = needsShot
                 currentReward = reward
                 expectedHandle = handle
@@ -750,6 +773,47 @@ class BotAccessibilityService : AccessibilityService() {
         if (onList(root)) refreshList()
     }
 
+    // ---------- Anti-boucle « Trouver des tâches similaires » ----------
+
+    private fun handleSimilarTasksButton(root: AccessibilityNodeInfo, now: Long) {
+        // Reset si on a changé de contexte (> 6 s sans clic)
+        if (now - lastSimilarAt > 6000L) {
+            similarClickTries = 0
+            lastSimilarClick = 0L
+        }
+        lastSimilarAt = now
+
+        if (now - lastSimilarClick < 1500L) return
+        lastSimilarClick = now
+        similarClickTries++
+
+        if (similarClickTries > 5) {
+            note("« Tâches similaires » inopérant : fermeture de la fenêtre")
+            rememberHandle(root)
+            closeSheet(root)
+            resetSimilarGuard()
+            return
+        }
+
+        note("Clic sur « Trouver des tâches similaires » (essai $similarClickTries)")
+        when {
+            similarClickTries % 3 == 1 -> clickText(root, "Trouver des tâches similaires")
+            similarClickTries % 3 == 2 -> tapText(root, "Trouver des tâches similaires")
+            else -> {
+                val nodes = mutableListOf<AccessibilityNodeInfo>()
+                findAll(root, "Trouver des tâches similaires", nodes)
+                val visible = nodes.firstOrNull { it.isVisibleToUser }
+                if (visible != null) {
+                    val r = Rect()
+                    visible.getBoundsInScreen(r)
+                    tap(r.exactCenterX(), r.exactCenterY())
+                } else {
+                    clickText(root, "Trouver des tâches similaires")
+                }
+            }
+        }
+    }
+
     // ---------- Anti-boucle sur « Commencer » ----------
 
     private fun sheetIdentity(root: AccessibilityNodeInfo): String {
@@ -759,7 +823,6 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun handleStartButton(root: AccessibilityNodeInfo, now: Long) {
-        // Reset automatique si changement de contexte (plus de 8 s sans clic)
         if (now - lastStartClick > 8000L) {
             startClickTries = 0
             sameSheetOpenCount = 0
@@ -781,14 +844,12 @@ class BotAccessibilityService : AccessibilityService() {
         lastStartClick = now
         startClickTries++
 
-        // 1) Tentative normale : recherche du nœud cliquable
         if (startClickTries <= 3) {
             note("Commencer cliqué (essai $startClickTries)")
             if (clickText(root, "Commencer")) return
             if (tapText(root, "Commencer")) return
         }
 
-        // 2) Tentative ciblée : bounds réels du nœud « Commencer »
         if (startClickTries <= 5) {
             val nodes = mutableListOf<AccessibilityNodeInfo>()
             findAll(root, "Commencer", nodes)
@@ -802,7 +863,6 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 3) Dernier recours : la même sheet revient en boucle → fermer et retenter
         if (sameSheetOpenCount >= 3 || startClickTries >= 6) {
             note("Commencer inopérant : fermeture de la sheet pour retenter")
             rememberHandle(root)
@@ -823,8 +883,6 @@ class BotAccessibilityService : AccessibilityService() {
         submittedAt = now
         lastPostSubmitPendingAt = now
 
-        // Phase post-soumission : clic sur « Tâche suivante ».
-        // Le triple BACK ne sera exécuté que si screenshotRequired == true.
         postSubmitActive = true
         nextTaskClicked = false
         lastNextTaskClick = 0L
@@ -832,7 +890,6 @@ class BotAccessibilityService : AccessibilityService() {
         lastPostSubmitBack = 0L
         postSubmitArmed = false
 
-        // Reset des compteurs de démarrage après un succès complet
         startClickTries = 0
         sameSheetOpenCount = 0
         lastStartSheetIdentity = ""
@@ -854,38 +911,25 @@ class BotAccessibilityService : AccessibilityService() {
 
     // ---------- Tâche à capture ----------
     private val submitLabels = listOf("Envoyer pour vérification", "Envoyer", "Soumettre")
-    private fun cancelCaptureNotification() {
-    try {
-        val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        mgr.cancel(CAPTURE_NOTIFICATION_ID)
-    } catch (_: Exception) {}
-}
+
     private fun submitScreenshotTask(root: AccessibilityNodeInfo, now: Long) {
         if (!followConfirmed) return
         if (now - lastSubmit < 2000L) return
-        lastSubmit = now
 
         if (findProfileLink(root)?.second != expectedHandle) {
             stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
             return
         }
+
+        lastSubmit = now
         for (label in submitLabels) {
             if (has(root, label)) {
                 note("Envoi : clic sur « $label »")
-                for (label in submitLabels) {
-    if (has(root, label)) {
-        note("Envoi : clic sur « $label »")
-        if (clickText(root, label)) {
-            cancelCaptureNotification()   // ← ajout
-            recordVerification(now)
-        }
-        return
-    }
-}
                 if (clickText(root, label)) {
+                    cancelCaptureNotification()
                     recordVerification(now)
+                    return
                 }
-                return
             }
         }
         note("Bouton d'envoi introuvable")
@@ -1118,20 +1162,27 @@ class BotAccessibilityService : AccessibilityService() {
                 lastFollowClick = now
                 followClickTries++
                 if (followClickTries > 5) {
+                    // Après 5 essais, on vérifie manuellement si un "Abonné" est apparu
                     note("Bouton Suivre cliqué plusieurs fois, attente de confirmation")
                     return
                 }
                 note("Clic sur « Suivre » pour @$handle (essai $followClickTries)")
-                clickNode(action)
+                if (!clickNode(action)) {
+                    // Fallback : tap au centre du bouton
+                    val r = Rect()
+                    action.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        tap(r.exactCenterX(), r.exactCenterY())
+                    }
+                }
             }
 
-                        matchesLabel(action, followedLabels) -> {
+            matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
                     if (screenshotRequired) {
                         note("Abonnement à @$handle confirmé : prends ta capture puis reviens")
-                        // 🔔 Alerte immédiate à l'utilisateur
                         notifyCaptureNeeded(handle)
                     } else {
                         note("Abonnement à @$handle confirmé, retour sur PR.Social")
@@ -1150,8 +1201,6 @@ class BotAccessibilityService : AccessibilityService() {
     private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
-    // Les 3 retours pour revenir sur PR.Social après avoir suivi le profil
-    // (utilisé uniquement pour la tâche sans capture)
     private fun returnToPlatform() {
         val now = System.currentTimeMillis()
         if (now - lastReturnAttempt < 1200) return
@@ -1229,6 +1278,7 @@ class BotAccessibilityService : AccessibilityService() {
                 startClickTries = 0
                 sameSheetOpenCount = 0
                 lastStartSheetIdentity = ""
+                resetSimilarGuard()
                 return true
             }
         }
@@ -1326,7 +1376,7 @@ class BotAccessibilityService : AccessibilityService() {
         tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
     }
 
-       // Tout titre « <action> sur <réseau> » (Regarder sur Telegram, etc.)
+    // Tout titre « <action> sur <réseau> » (Regarder sur Telegram, etc.)
     private val titleRegex = Regex("^[^@]{2,30} sur [^@]{2,30}$")
 
     private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
@@ -1337,7 +1387,7 @@ class BotAccessibilityService : AccessibilityService() {
             n.getBoundsInScreen(bounds)
             out.add(Pair(bounds.top, text))
         }
-        for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
+                for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
     }
 
     private fun sheetTitle(root: AccessibilityNodeInfo): String? {
@@ -1394,16 +1444,32 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        // Certains nœuds peuvent être détachés du layout : on vérifie leur validité
         var cur: AccessibilityNodeInfo? = n
         while (cur != null) {
-            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            cur = cur.parent
+            try {
+                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+            } catch (_: Exception) {
+                // Nœud détaché : on continue avec le parent ou on retombe sur le tap
+            }
+            cur = try {
+                cur.parent
+            } catch (_: Exception) {
+                null
+            }
         }
 
-        val bounds = Rect()
-        n.getBoundsInScreen(bounds)
-        return bounds.width() > 0 && bounds.height() > 0 &&
-            tap(bounds.exactCenterX(), bounds.exactCenterY())
+        // Fallback : tap au centre des bounds
+        return try {
+            val bounds = Rect()
+            n.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                tap(bounds.exactCenterX(), bounds.exactCenterY())
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun jitter(base: Long, pct: Int): Long {
@@ -1424,10 +1490,14 @@ class BotAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         running = false
+        onInstagramTask = false
+        handler.removeCallbacksAndMessages(null)
+        handler.post(bubbleTick)
     }
 
     override fun onDestroy() {
         running = false
+        onInstagramTask = false
         hideBubble()
         handler.removeCallbacksAndMessages(null)
         instance = null
