@@ -98,6 +98,12 @@ class BotAccessibilityService : AccessibilityService() {
     private var pausedUntil = 0L
     private var lastProgress = 0L
 
+    // ==== NOUVEAU : limite horaire (pause plateforme) ====
+    private var hourlyPausedUntil = 0L          // Fin de la pause imposée par PR.Social
+    private var lastHourlyParse = 0L            // Anti-spam de parsing
+    private var lastHourlyNote = 0L             // Anti-spam log
+    private var lastHourlyDetected: Long = 0L   // Dernière détection de la bannière
+
     private var lastNote = ""
     private var lastNoteAt = 0L
     private var lastDebug = 0L
@@ -194,6 +200,7 @@ class BotAccessibilityService : AccessibilityService() {
         running = false
         onInstagramTask = false
         pausedUntil = 0L
+        hourlyPausedUntil = 0L
         BotState.endTime = System.currentTimeMillis()
         BotState.status = reason
         handler.removeCallbacksAndMessages(null)
@@ -201,7 +208,9 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     val isRunning: Boolean get() = running
-    val pausedUntilMs: Long get() = pausedUntil
+
+    /** Pause active = pause de sécurité (interne) OU pause horaire (plateforme). */
+    val pausedUntilMs: Long get() = maxOf(pausedUntil, hourlyPausedUntil)
 
     // ---------- Journal et alertes ----------
 
@@ -397,15 +406,27 @@ class BotAccessibilityService : AccessibilityService() {
         val tv = bubble ?: return
         val bg = tv.background as? GradientDrawable
         val now = System.currentTimeMillis()
+        val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
 
-        tv.visibility = if (running && onInstagramTask) View.INVISIBLE else View.VISIBLE
+        tv.visibility = if (running && onInstagramTask && pauseEnd <= now)
+            View.INVISIBLE else View.VISIBLE
 
         when {
-            running && pausedUntil > now -> {
-                val seconds = ((pausedUntil - now) / 1000).toInt()
+            running && pauseEnd > now -> {
+                val seconds = ((pauseEnd - now + 999) / 1000).toInt().coerceAtLeast(0)
                 tv.textSize = 13f
-                tv.text = "⏸\n${seconds / 60}:" + String.format("%02d", seconds % 60)
-                bg?.setColor(0xFF1976D2.toInt())
+                if (seconds >= 3600) {
+                    tv.text = "⏸\n" + String.format("%d:%02d:%02d",
+                        seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+                } else {
+                    tv.text = "⏸\n" + String.format("%d:%02d",
+                        seconds / 60, seconds % 60)
+                }
+                // Bleu = pause ; violet si c'est une pause horaire imposée par PR.Social
+                bg?.setColor(
+                    if (hourlyPausedUntil > now) 0xFF6A1B9A.toInt()
+                    else 0xFF1976D2.toInt()
+                )
             }
             running -> {
                 tv.textSize = 14f
@@ -428,6 +449,119 @@ class BotAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {}
         }
         bubble = null
+    }
+
+    // ============================================================
+    // LIMITE HORAIRE — détection + lecture du minuteur
+    // ============================================================
+
+    /**
+     * Détecte la bannière de pause plateforme :
+     *   « Une pause pour protéger vos comptes »
+     *   « Abonnements Instagram »
+     *   « Limite horaire atteinte : 50 »
+     * et extrait le minuteur d'attente (« Réessayez dans 12 min », « 00:12:34 »…).
+     * Renvoie la durée restante en ms, ou 0 si non détecté / non lisible.
+     */
+    private fun detectHourlyLimitRemaining(root: AccessibilityNodeInfo, now: Long): Long {
+        val hasHeader = has(root, "une pause pour protéger") ||
+            has(root, "limite horaire atteinte") ||
+            has(root, "limite horaire") && has(root, "réessayer")
+        lastHourlyDetected = if (hasHeader) now else 0L
+        if (!hasHeader) return 0L
+
+        // Anti-spam : on ne reparse pas à chaque tick
+        if (now - lastHourlyParse < 700L) {
+            return (hourlyPausedUntil - now).coerceAtLeast(0L)
+        }
+        lastHourlyParse = now
+
+        val texts = mutableListOf<String>()
+        collectAllTexts(root, texts)
+        val joined = texts.joinToString(" \n ")
+
+        // 1) Minuteurs numériques (00:12:34 ou 12:34)
+        var remaining = parseHms(joined) ?: 0L
+
+        // 2) Formulations textuelles (« dans 12 min », « dans 1 h 05 », « dans 45 s »...)
+        if (remaining <= 0L) remaining = parseHumanDuration(joined)
+
+        // 3) Si aucune info de temps mais « Réessayer » : petite pause par défaut
+        if (remaining <= 0L && has(root, "réessayer")) remaining = 60_000L
+
+        return if (remaining > 0L) {
+            // On ajoute une marge de sécurité de 3 s
+            val end = now + remaining + 3_000L
+            if (end > hourlyPausedUntil) {
+                hourlyPausedUntil = end
+                val mins = ((remaining + 500) / 60_000L)
+                if (now - lastHourlyNote > 5000L) {
+                    lastHourlyNote = now
+                    note("⏳ Limite horaire Instagram : pause ${remaining / 60_000L} min " +
+                        "(reprise ${formatClock(hourlyPausedUntil)})")
+                }
+            }
+            remaining
+        } else 0L
+    }
+
+    private fun formatClock(ms: Long): String {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = ms
+        return String.format("%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE))
+    }
+
+    private fun collectAllTexts(n: AccessibilityNodeInfo?, out: MutableList<String>) {
+        if (n == null) return
+        n.text?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        for (i in 0 until n.childCount) collectAllTexts(n.getChild(i), out)
+    }
+
+    /** Extrait une durée depuis « HH:MM:SS » ou « MM:SS ». */
+    private fun parseHms(s: String): Long? {
+        // HH:MM:SS
+        Regex("""(?<!\d)(\d{1,2})\s*:\s*(\d{2})\s*:\s*(\d{2})(?!\d)""")
+            .find(s)?.let { m ->
+                val h = m.groupValues[1].toLongOrNull() ?: return@let
+                val mi = m.groupValues[2].toLongOrNull() ?: return@let
+                val sec = m.groupValues[3].toLongOrNull() ?: return@let
+                if (h in 0..23 && mi in 0..59 && sec in 0..59) {
+                    return (h * 3600 + mi * 60 + sec) * 1000L
+                }
+            }
+        // MM:SS
+        Regex("""(?<!\d)(\d{1,3})\s*:\s*(\d{2})(?!\d)""")
+            .find(s)?.let { m ->
+                val mi = m.groupValues[1].toLongOrNull() ?: return@let
+                val sec = m.groupValues[2].toLongOrNull() ?: return@let
+                if (mi in 0..59 && sec in 0..59) {
+                    return (mi * 60 + sec) * 1000L
+                }
+            }
+        return null
+    }
+
+    /** Extrait une durée depuis des formulations humaines. */
+    private fun parseHumanDuration(s: String): Long {
+        val text = norm(s)
+        var total = 0L
+
+        // heur(e)(s) / hours
+        Regex("""(\d{1,3})\s*(?:h|heures?|hours?)\b""").find(text)?.let {
+            total += (it.groupValues[1].toLongOrNull() ?: 0L) * 3600_000L
+        }
+        // minutes
+        Regex("""(\d{1,3})\s*(?:min(?:ute)?s?|m)\b""").find(text)?.let {
+            total += (it.groupValues[1].toLongOrNull() ?: 0L) * 60_000L
+        }
+        // secondes
+        Regex("""(\d{1,3})\s*(?:secondes?|secs?|s)\b""").find(text)?.let {
+            total += (it.groupValues[1].toLongOrNull() ?: 0L) * 1000L
+        }
+        return total
     }
 
     // ---------- Boucle principale ----------
@@ -453,12 +587,26 @@ class BotAccessibilityService : AccessibilityService() {
     private fun tick() {
         val now = System.currentTimeMillis()
 
-        if (pausedUntil > now) return
-        if (pausedUntil > 0L) {
+        // Pause globale active (sécurité interne OU limite horaire plateforme)
+        val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
+        if (pauseEnd > now) {
+            // La bulle tourne déjà, rien d'autre à faire
+            return
+        }
+
+        // Fin de la pause de sécurité
+        if (pausedUntil > 0L && pausedUntil <= now) {
             pausedUntil = 0L
             lastProgress = now
             BotState.status = "En cours"
-            note("▶ Reprise après la pause")
+            note("▶ Reprise après la pause de sécurité")
+        }
+        // Fin de la limite horaire plateforme
+        if (hourlyPausedUntil > 0L && hourlyPausedUntil <= now) {
+            hourlyPausedUntil = 0L
+            lastProgress = now
+            BotState.status = "En cours"
+            note("▶ Reprise après la limite horaire")
         }
 
         if (now - lastProgress > IDLE_MS) {
@@ -469,6 +617,14 @@ class BotAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
+
+        // ==== PRIORITÉ : lecture du minuteur de limite horaire avant toute tâche ====
+        val limitRemaining = detectHourlyLimitRemaining(root, now)
+        if (limitRemaining > 0L) {
+            // On bloque les clics de tâche tant que la pause est active
+            return
+        }
+        // (sinon, la bannière a disparu → on continue normalement)
 
         onInstagramTask = linkClicked && pkg == INSTAGRAM_PACKAGE
 
@@ -514,7 +670,6 @@ class BotAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // Initialisation du timer si jamais fait
                 if (lastPostSubmitPendingAt == 0L) lastPostSubmitPendingAt = submittedAt
                 if (now - lastPostSubmitPendingAt > 5000L) {
                     note("Bouton « Tâche suivante » introuvable : on continue")
@@ -776,7 +931,6 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Anti-boucle « Trouver des tâches similaires » ----------
 
     private fun handleSimilarTasksButton(root: AccessibilityNodeInfo, now: Long) {
-        // Reset si on a changé de contexte (> 6 s sans clic)
         if (now - lastSimilarAt > 6000L) {
             similarClickTries = 0
             lastSimilarClick = 0L
@@ -1162,13 +1316,11 @@ class BotAccessibilityService : AccessibilityService() {
                 lastFollowClick = now
                 followClickTries++
                 if (followClickTries > 5) {
-                    // Après 5 essais, on vérifie manuellement si un "Abonné" est apparu
                     note("Bouton Suivre cliqué plusieurs fois, attente de confirmation")
                     return
                 }
                 note("Clic sur « Suivre » pour @$handle (essai $followClickTries)")
                 if (!clickNode(action)) {
-                    // Fallback : tap au centre du bouton
                     val r = Rect()
                     action.getBoundsInScreen(r)
                     if (r.width() > 0 && r.height() > 0) {
@@ -1198,7 +1350,7 @@ class BotAccessibilityService : AccessibilityService() {
         "limitons certaines activités", "we limit how often"
     )
 
-    private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
+        private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
     private fun returnToPlatform() {
@@ -1387,7 +1539,7 @@ class BotAccessibilityService : AccessibilityService() {
             n.getBoundsInScreen(bounds)
             out.add(Pair(bounds.top, text))
         }
-                for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
+        for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
     }
 
     private fun sheetTitle(root: AccessibilityNodeInfo): String? {
@@ -1444,7 +1596,6 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
-        // Certains nœuds peuvent être détachés du layout : on vérifie leur validité
         var cur: AccessibilityNodeInfo? = n
         while (cur != null) {
             try {
