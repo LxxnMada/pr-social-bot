@@ -110,6 +110,10 @@ class BotAccessibilityService : AccessibilityService() {
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
+        private var logView: TextView? = null
+    private var bubbleLp: WindowManager.LayoutParams? = null
+    private var logLp: WindowManager.LayoutParams? = null
+    private val logLines = mutableListOf<String>()
     private val bubbleTick = object : Runnable {
         override fun run() {
             refreshBubble()
@@ -191,12 +195,12 @@ class BotAccessibilityService : AccessibilityService() {
         config = BotConfigStore.load(this)
         BotState.resetSession()
         BotState.status = "En cours"
-        BotState.log("▶ Démarrage")
+        note("▶ Démarrage")
         loop()
     }
 
     fun stopBot(reason: String = "Arrêté") {
-        if (running) BotState.log("■ $reason")
+        if (running) note("■ $reason")
         running = false
         onInstagramTask = false
         pausedUntil = 0L
@@ -214,12 +218,13 @@ class BotAccessibilityService : AccessibilityService() {
 
     // ---------- Journal et alertes ----------
 
-    private fun note(msg: String) {
+        private fun note(msg: String) {
         val now = System.currentTimeMillis()
         if (msg == lastNote && now - lastNoteAt < 3000) return
         lastNote = msg
         lastNoteAt = now
         BotState.log(msg)
+        pushLog(msg)
     }
 
     @Suppress("DEPRECATION")
@@ -324,7 +329,6 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     // ---------- Bulle flottante ----------
-
     private fun showBubble() {
         if (bubble != null) return
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -333,13 +337,15 @@ class BotAccessibilityService : AccessibilityService() {
         val size = (56 * resources.displayMetrics.density).toInt()
         val tv = TextView(this).apply {
             text = "▶"
-            textSize = 22f
-            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFF00FF41.toInt())
             gravity = Gravity.CENTER
             includeFontPadding = false
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFFF6A1A.toInt())
+                setColor(0xE6000000.toInt())
+                setStroke((2 * resources.displayMetrics.density).toInt(), 0xFF00FF41.toInt())
             }
         }
 
@@ -354,6 +360,7 @@ class BotAccessibilityService : AccessibilityService() {
             x = 24
             y = 400
         }
+        bubbleLp = lp
 
         var startX = 0
         var startY = 0
@@ -379,6 +386,7 @@ class BotAccessibilityService : AccessibilityService() {
                         lp.x = startX + dx.toInt()
                         lp.y = startY + dy.toInt()
                         manager.updateViewLayout(tv, lp)
+                        syncLogPosition()
                     }
                     true
                 }
@@ -396,6 +404,7 @@ class BotAccessibilityService : AccessibilityService() {
         try {
             manager.addView(tv, lp)
             bubble = tv
+            showLogView(manager)
             handler.post(bubbleTick)
         } catch (_: Exception) {
             bubble = null
@@ -410,6 +419,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         tv.visibility = if (running && onInstagramTask && pauseEnd <= now)
             View.INVISIBLE else View.VISIBLE
+            logView?.visibility = tv.visibility
 
         when {
             running && pauseEnd > now -> {
@@ -440,7 +450,6 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
     }
-
     private fun hideBubble() {
         handler.removeCallbacks(bubbleTick)
         bubble?.let { view ->
@@ -448,7 +457,78 @@ class BotAccessibilityService : AccessibilityService() {
                 wm?.removeView(view)
             } catch (_: Exception) {}
         }
+        logView?.let { view ->
+            try {
+                wm?.removeView(view)
+            } catch (_: Exception) {}
+        }
         bubble = null
+        logView = null
+    }
+
+        private fun showLogView(manager: WindowManager) {
+        if (logView != null) return
+        val d = resources.displayMetrics
+        val lv = TextView(this).apply {
+            text = if (logLines.isEmpty()) "> prêt_" else logLines.joinToString("\n")
+            textSize = 10f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFF00FF41.toInt())
+            val p = (6 * d.density).toInt()
+            setPadding(p, p, p, p)
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * d.density
+                setColor(0xCC000000.toInt())
+                setStroke((1 * d.density).toInt(), 0xFF00FF41.toInt())
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            (d.widthPixels * 0.62f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        logLp = lp
+        logView = lv
+        syncLogPosition()
+        try {
+            manager.addView(lv, lp)
+        } catch (_: Exception) {
+            logView = null
+        }
+    }
+
+    private fun syncLogPosition() {
+        val lv = logView ?: return
+        val llp = logLp ?: return
+        val blp = bubbleLp ?: return
+        val d = resources.displayMetrics
+        val gap = (8 * d.density).toInt()
+
+        var x = blp.x + blp.width + gap
+        if (x + llp.width > d.widthPixels) {
+            x = (blp.x - llp.width - gap).coerceAtLeast(0)
+        }
+        llp.x = x
+        llp.y = blp.y
+
+        if (lv.isAttachedToWindow) {
+            try {
+                wm?.updateViewLayout(lv, llp)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun pushLog(msg: String) {
+        val line = if (msg.length > 38) msg.take(37) + "…" else msg
+        logLines.add("> $line")
+        while (logLines.size > MAX_LOG_LINES) logLines.removeAt(0)
+        logView?.text = logLines.joinToString("\n")
     }
 
     // ============================================================
@@ -1059,7 +1139,7 @@ class BotAccessibilityService : AccessibilityService() {
             verifiedSinceBreak = 0
             pausedUntil = now + minutes * 60_000L
             BotState.status = "Pause de sécurité"
-            BotState.log("⏸ Pause de sécurité : $minutes min")
+            note("⏸ Pause de sécurité : $minutes min")
         }
     }
 
@@ -1696,6 +1776,7 @@ class BotAccessibilityService : AccessibilityService() {
         private const val INSTAGRAM_PACKAGE = "com.instagram.android"
         private const val CAPTURE_CHANNEL_ID = "capture_needed"
         private const val CAPTURE_NOTIFICATION_ID = 4242
+        private const val MAX_LOG_LINES = 6
 
         var instance: BotAccessibilityService? = null
             private set
