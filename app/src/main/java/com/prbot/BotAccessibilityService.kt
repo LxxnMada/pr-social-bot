@@ -74,6 +74,10 @@ class BotAccessibilityService : AccessibilityService() {
     private var imageTapTries = 0
     private var lastConfirmTry = 0L
 
+    // === Tâche suivante (anti-boucle) ===
+    private var nextTries = 0
+    private var lastNextClick = 0L
+
     // === NOUVEAU : Follow retry renforcé ===
     private var lastFollowClick = 0L
     private var followClickTries = 0
@@ -218,6 +222,7 @@ class BotAccessibilityService : AccessibilityService() {
         retryCount = 0
         cancelTries = 0
         nextTries = 0
+        lastNextClick = 0L
         verifiedSinceBreak = 0
         pausedUntil = 0L
         currentReward = 0.0
@@ -1423,7 +1428,6 @@ class BotAccessibilityService : AccessibilityService() {
     private val nonProfilePaths = setOf(
         "p", "reel", "reels", "stories", "explore", "accounts", "direct", "about", "challenge"
     )
-
     private fun findProfileLink(root: AccessibilityNodeInfo): Pair<AccessibilityNodeInfo, String>? {
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         findAll(root, "instagram.com", nodes)
@@ -1910,3 +1914,4 @@ class BotAccessibilityService : AccessibilityService() {
             private set
     }
 }
+   
