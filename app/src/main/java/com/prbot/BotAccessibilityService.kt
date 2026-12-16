@@ -1075,6 +1075,12 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun handleStartButton(root: AccessibilityNodeInfo, now: Long) {
+                // Minuteur « Commencer dans X s » : on attend sans cliquer ni compter d'essai
+        if (has(root, "Commencer dans")) {
+            lastSheetOpenAt = now
+            note("Attente du minuteur « Commencer »")
+            return
+        }
         if (now - lastStartClick > 8000L) {
             startClickTries = 0
             sameSheetOpenCount = 0
