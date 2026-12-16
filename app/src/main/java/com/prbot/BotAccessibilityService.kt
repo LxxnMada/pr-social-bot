@@ -1776,7 +1776,7 @@ class BotAccessibilityService : AccessibilityService() {
         private const val INSTAGRAM_PACKAGE = "com.instagram.android"
         private const val CAPTURE_CHANNEL_ID = "capture_needed"
         private const val CAPTURE_NOTIFICATION_ID = 4242
-        private const val MAX_LOG_LINES = 6
+        private const val MAX_LOG_LINES = 4
 
         var instance: BotAccessibilityService? = null
             private set
