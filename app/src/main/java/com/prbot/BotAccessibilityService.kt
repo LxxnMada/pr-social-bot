@@ -132,7 +132,8 @@ class BotAccessibilityService : AccessibilityService() {
     private val bubbleTick = object : Runnable {
         override fun run() {
             refreshBubble()
-            handler.postDelayed(this, 300)
+            // ✅ On se re-post uniquement si le service est encore vivant
+            if (bubble != null) handler.postDelayed(this, 300)
         }
     }
 
@@ -237,8 +238,11 @@ class BotAccessibilityService : AccessibilityService() {
         BotState.resetSession()
         BotState.status = "En cours"
         BotState.log("▶ Démarrage")
+
+        // ✅ On purge les callbacks de la boucle (pas la bulle : elle se re-post)
         handler.removeCallbacksAndMessages(null)
-        handler.post(bubbleTick)
+        // On relance proprement bulle + boucle
+        if (bubble != null) handler.post(bubbleTick)
         scheduleLoop(200L)
     }
 
@@ -251,8 +255,10 @@ class BotAccessibilityService : AccessibilityService() {
         hourlyPausedUntil = 0L
         BotState.endTime = System.currentTimeMillis()
         BotState.status = reason
+
+        // ✅ On purge tout (boucle + bulle), puis on relance la bulle
         handler.removeCallbacksAndMessages(null)
-        handler.post(bubbleTick)
+        if (bubble != null) handler.post(bubbleTick)
     }
 
     val isRunning: Boolean get() = running
@@ -455,6 +461,7 @@ class BotAccessibilityService : AccessibilityService() {
         try {
             manager.addView(tv, lp)
             bubble = tv
+            handler.removeCallbacks(bubbleTick)
             handler.post(bubbleTick)
         } catch (_: Exception) {
             bubble = null
@@ -462,7 +469,6 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshBubble() {
-        if (!running && bubble == null) return
         val tv = bubble ?: return
         val bg = tv.background as? GradientDrawable
         val now = System.currentTimeMillis()
@@ -538,6 +544,8 @@ class BotAccessibilityService : AccessibilityService() {
             val end = now + remaining + 3_000L
             if (end > hourlyPausedUntil) {
                 hourlyPausedUntil = end
+                // ✅ FIX critique : la pause horaire rafraîchit lastProgress
+                lastProgress = now
                 if (now - lastHourlyNote > 5000L) {
                     lastHourlyNote = now
                     note("⏳ Limite horaire Instagram : pause ${remaining / 60_000L} min " +
@@ -681,8 +689,13 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
 
+        // ✅ TOUJOURS reprogrammer si encore en cours (même si tick() a planté)
         if (running) {
-            val delay = if (linkClicked) 350L else base + jitter(base, cfg?.jitterPercent ?: 10)
+            val delay = try {
+                if (linkClicked) 350L else base + jitter(base, cfg?.jitterPercent ?: 10)
+            } catch (_: Exception) {
+                base
+            }
             scheduleLoop(delay)
         }
     }
@@ -690,8 +703,12 @@ class BotAccessibilityService : AccessibilityService() {
     private fun tick() {
         val now = System.currentTimeMillis()
 
+        // ✅ Pendant une pause, on rafraîchit lastProgress (sinon IDLE au réveil)
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
-        if (pauseEnd > now) return
+        if (pauseEnd > now) {
+            lastProgress = now
+            return
+        }
 
         if (pausedUntil > 0L && pausedUntil <= now) {
             pausedUntil = 0L
@@ -706,9 +723,10 @@ class BotAccessibilityService : AccessibilityService() {
             note("▶ Reprise après la limite horaire")
         }
 
+        // ✅ Sécurité : au lieu de tuer le bot, on rafraîchit la liste
         if (now - lastProgress > IDLE_MS) {
-            stopWithAlert("Aucune nouvelle tâche depuis 20 min")
-            return
+            note("⏱ Aucune nouvelle tâche depuis 20 min : nouvelle tentative")
+            lastProgress = now
         }
 
         val root = rootInActiveWindow ?: return
@@ -1428,7 +1446,7 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Profil Instagram ----------
 
     private val profileLinkRegex = Regex(
-        """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
+                  """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
         RegexOption.IGNORE_CASE
     )
 
@@ -1453,7 +1471,7 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         val match = matches.entries.singleOrNull() ?: return null
-                return Pair(match.value, match.key)
+        return Pair(match.value, match.key)
     }
 
     private val followedLabels = setOf("abonné(e)", "abonné", "abonnée", "following", "suivi(e)", "suivi")
@@ -1654,7 +1672,13 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Liste et actualisation ----------
 
     private fun onList(root: AccessibilityNodeInfo): Boolean =
-        has(root, "mieux payées") || has(root, "tâches sur") || has(root, "tâches ·")
+        has(root, "mieux payées") ||
+            has(root, "tâches sur") ||
+            has(root, "tâches ·") ||
+            has(root, "tâches disponibles") ||
+            has(root, "aucune tâche") ||
+            has(root, "trouver des tâches") ||
+            (has(root, "abonnement sur instagram") && !has(root, "récompense"))
 
     private fun openNextSubscription(root: AccessibilityNodeInfo): Boolean {
         val nodes = mutableListOf<AccessibilityNodeInfo>()
@@ -1886,7 +1910,7 @@ class BotAccessibilityService : AccessibilityService() {
         loopScheduled = false
         onInstagramTask = false
         handler.removeCallbacksAndMessages(null)
-        handler.post(bubbleTick)
+        if (bubble != null) handler.post(bubbleTick)
     }
 
     override fun onDestroy() {
