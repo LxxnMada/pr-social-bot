@@ -1645,10 +1645,14 @@ class BotAccessibilityService : AccessibilityService() {
     // Tout titre « <action> sur <réseau> » (Regarder sur Telegram, etc.)
     private val titleRegex = Regex("^[^@]{2,30} sur [^@]{2,30}$")
 
-    private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+        private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
         if (n == null) return
         val text = n.text?.toString()?.trim().orEmpty()
-        if (text.isNotEmpty() && titleRegex.matches(norm(text))) {
+        val t = norm(text)
+        if (text.isNotEmpty() &&
+            '$' !in text && ':' !in text && "places" !in t &&
+            titleRegex.matches(t)
+        ) {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
             out.add(Pair(bounds.top, text))
