@@ -136,6 +136,9 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    // Flag pour éviter les callbacks en double
+    private var loopScheduled = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -211,6 +214,7 @@ class BotAccessibilityService : AccessibilityService() {
         if (running) return
         BotState.load(this)
         running = true
+        loopScheduled = false
         cycleCount = 0
         resetFollowState()
         resetPostSubmit()
@@ -235,12 +239,13 @@ class BotAccessibilityService : AccessibilityService() {
         BotState.log("▶ Démarrage")
         handler.removeCallbacksAndMessages(null)
         handler.post(bubbleTick)
-        handler.post { loop() }
+        scheduleLoop(200L)
     }
 
     fun stopBot(reason: String = "Arrêté") {
         if (running) BotState.log("■ $reason")
         running = false
+        loopScheduled = false
         onInstagramTask = false
         pausedUntil = 0L
         hourlyPausedUntil = 0L
@@ -639,7 +644,17 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---------- Boucle principale ----------
+    // ---------- Boucle principale (corrigée) ----------
+
+    private fun scheduleLoop(delayMs: Long) {
+        if (!running) return
+        if (loopScheduled) return
+        loopScheduled = true
+        handler.postDelayed({
+            loopScheduled = false
+            if (running) loop()
+        }, delayMs.coerceAtLeast(50L))
+    }
 
     private fun loop() {
         if (!running) return
@@ -668,7 +683,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         if (running) {
             val delay = if (linkClicked) 350L else base + jitter(base, cfg?.jitterPercent ?: 10)
-            handler.postDelayed({ loop() }, delay.coerceAtLeast(100L))
+            scheduleLoop(delay)
         }
     }
 
@@ -1438,13 +1453,13 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         val match = matches.entries.singleOrNull() ?: return null
-        return Pair(match.value, match.key)
+                return Pair(match.value, match.key)
     }
 
     private val followedLabels = setOf("abonné(e)", "abonné", "abonnée", "following", "suivi(e)", "suivi")
     private val requestedLabels = setOf("demandé", "demandé(e)", "demandée", "requested")
     private val followLabels = setOf("suivre", "follow")
-        private val followStateLabels = followLabels + followedLabels + requestedLabels
+    private val followStateLabels = followLabels + followedLabels + requestedLabels
 
     private val postsPattern = Regex("""\b(?:publications?|posts?)\b""")
     private val followersPattern = Regex("""\b(?:abonnés|abonnées|followers)\b""")
@@ -1868,6 +1883,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         running = false
+        loopScheduled = false
         onInstagramTask = false
         handler.removeCallbacksAndMessages(null)
         handler.post(bubbleTick)
@@ -1875,6 +1891,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         running = false
+        loopScheduled = false
         onInstagramTask = false
         hideBubble()
         handler.removeCallbacksAndMessages(null)
