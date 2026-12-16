@@ -74,11 +74,26 @@ class BotAccessibilityService : AccessibilityService() {
     private var imageTapTries = 0
     private var lastConfirmTry = 0L
 
+    // === NOUVEAU : Follow retry renforcé ===
     private var lastFollowClick = 0L
     private var followClickTries = 0
+    private var lastFollowTapFallback = 0L
+    private var followDetectedAt = 0L
 
-    private var nextTries = 0
-    private var lastNextClick = 0L
+    // === NOUVEAU : Onglet Instagram (logo) ===
+    private var lastInstagramTabClick = 0L
+    private var instagramTabTries = 0
+    private var lastInstagramTabIdentity = ""
+    private var onInstagramTab = false
+
+    // === NOUVEAU : Watchdog crash / inactivité ===
+    private var lastActionAt = 0L              // dernière action utile (clic, tap, navigation)
+    private var lastWatchdogAlert = 0L
+    private var watchdogStartedAt = 0L
+    private var watchdogStuckSince = 0L
+    private var watchdogAlerted = false
+    private var crashAlerted = false
+    private var lastTickAt = 0L
 
     // Anti-boucle sur ouverture de tâche
     private var lastStartClick = 0L
@@ -98,11 +113,11 @@ class BotAccessibilityService : AccessibilityService() {
     private var pausedUntil = 0L
     private var lastProgress = 0L
 
-    // ==== NOUVEAU : limite horaire (pause plateforme) ====
-    private var hourlyPausedUntil = 0L          // Fin de la pause imposée par PR.Social
-    private var lastHourlyParse = 0L            // Anti-spam de parsing
-    private var lastHourlyNote = 0L             // Anti-spam log
-    private var lastHourlyDetected: Long = 0L   // Dernière détection de la bannière
+    // ==== Limite horaire (pause plateforme) ====
+    private var hourlyPausedUntil = 0L
+    private var lastHourlyParse = 0L
+    private var lastHourlyNote = 0L
+    private var lastHourlyDetected: Long = 0L
 
     private var lastNote = ""
     private var lastNoteAt = 0L
@@ -141,6 +156,8 @@ class BotAccessibilityService : AccessibilityService() {
         returnAttempts = 0
         lastFollowClick = 0L
         followClickTries = 0
+        lastFollowTapFallback = 0L
+        followDetectedAt = 0L
         submittedAt = 0L
         lastPostSubmitPendingAt = 0L
         cancelCaptureNotification()
@@ -171,6 +188,21 @@ class BotAccessibilityService : AccessibilityService() {
         lastSimilarAt = 0L
     }
 
+    private fun resetInstagramTabGuard() {
+        lastInstagramTabClick = 0L
+        instagramTabTries = 0
+        lastInstagramTabIdentity = ""
+        onInstagramTab = false
+    }
+
+    private fun resetWatchdog() {
+        lastActionAt = System.currentTimeMillis()
+        watchdogStuckSince = 0L
+        watchdogAlerted = false
+        crashAlerted = false
+        lastTickAt = System.currentTimeMillis()
+    }
+
     fun startBot() {
         if (running) return
         BotState.load(this)
@@ -180,6 +212,8 @@ class BotAccessibilityService : AccessibilityService() {
         resetPostSubmit()
         resetStartGuard()
         resetSimilarGuard()
+        resetInstagramTabGuard()
+        resetWatchdog()
         abandoning = false
         retryCount = 0
         cancelTries = 0
@@ -188,6 +222,7 @@ class BotAccessibilityService : AccessibilityService() {
         pausedUntil = 0L
         currentReward = 0.0
         lastProgress = System.currentTimeMillis()
+        watchdogStartedAt = lastProgress
         config = BotConfigStore.load(this)
         BotState.resetSession()
         BotState.status = "En cours"
@@ -209,7 +244,6 @@ class BotAccessibilityService : AccessibilityService() {
 
     val isRunning: Boolean get() = running
 
-    /** Pause active = pause de sécurité (interne) OU pause horaire (plateforme). */
     val pausedUntilMs: Long get() = maxOf(pausedUntil, hourlyPausedUntil)
 
     // ---------- Journal et alertes ----------
@@ -222,19 +256,30 @@ class BotAccessibilityService : AccessibilityService() {
         BotState.log(msg)
     }
 
+    /** Marque une action utile (pour le watchdog). */
+    private fun markAction() {
+        lastActionAt = System.currentTimeMillis()
+        watchdogStuckSince = 0L
+        watchdogAlerted = false
+    }
+
     @Suppress("DEPRECATION")
-    private fun alert(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-        if (config?.vibrate != true) return
+    private fun vibrate(pattern: LongArray) {
         try {
             val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
-            val pattern = longArrayOf(0, 300, 150, 300, 150, 600)
             if (Build.VERSION.SDK_INT >= 26) {
                 v.vibrate(VibrationEffect.createWaveform(pattern, -1))
             } else {
                 v.vibrate(pattern, -1)
             }
         } catch (_: Exception) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun alert(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        if (config?.vibrate != true) return
+        vibrate(longArrayOf(0, 300, 150, 300, 150, 600))
     }
 
     private fun stopWithAlert(reason: String) {
@@ -249,24 +294,27 @@ class BotAccessibilityService : AccessibilityService() {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
-    // ---------- Notification « capture requise » ----------
+    // ---------- Notification générique ----------
 
-    private fun notifyCaptureNeeded(handle: String) {
-        try {
-            val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
-            val pattern = longArrayOf(0, 400, 200, 400, 200, 400, 200, 400)
-            if (Build.VERSION.SDK_INT >= 26) {
-                v.vibrate(VibrationEffect.createWaveform(pattern, -1))
-            } else {
-                v.vibrate(pattern, -1)
+    private fun createBotChannel(mgr: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                BOT_CHANNEL_ID,
+                "Bot PR.Social",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alertes du bot (crash, inactivité, capture)"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 500, 200, 500, 200, 800)
             }
-        } catch (_: Exception) {}
+            mgr.createNotificationChannel(channel)
+        }
+    }
 
-        Toast.makeText(this, "📸 Capture requise pour @$handle", Toast.LENGTH_LONG).show()
-
+    private fun postBotNotification(id: Int, title: String, text: String) {
         try {
             val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            createCaptureChannel(mgr)
+            createBotChannel(mgr)
 
             val intent = packageManager.getLaunchIntentForPackage(packageName)
             val pi = if (Build.VERSION.SDK_INT >= 23) {
@@ -282,38 +330,36 @@ class BotAccessibilityService : AccessibilityService() {
             }
 
             val builder = if (Build.VERSION.SDK_INT >= 26) {
-                Notification.Builder(this, CAPTURE_CHANNEL_ID)
+                Notification.Builder(this, BOT_CHANNEL_ID)
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
             }
 
             val notif = builder
-                .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("📸 Capture requise")
-                .setContentText("Prends la capture d'écran du profil @$handle puis reviens")
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setPriority(Notification.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
 
-            mgr.notify(CAPTURE_NOTIFICATION_ID, notif)
+            mgr.notify(id, notif)
         } catch (_: Exception) {}
     }
 
-    private fun createCaptureChannel(mgr: NotificationManager) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(
-                CAPTURE_CHANNEL_ID,
-                "Capture requise",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Alerte lorsqu'une capture d'écran est nécessaire"
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 400, 200, 400, 200, 400, 200, 400)
-            }
-            mgr.createNotificationChannel(channel)
-        }
+    // ---------- Notification « capture requise » ----------
+
+    private fun notifyCaptureNeeded(handle: String) {
+        vibrate(longArrayOf(0, 400, 200, 400, 200, 400, 200, 400))
+        Toast.makeText(this, "📸 Capture requise pour @$handle", Toast.LENGTH_LONG).show()
+        postBotNotification(
+            CAPTURE_NOTIFICATION_ID,
+            "📸 Capture requise",
+            "Prends la capture d'écran du profil @$handle puis reviens"
+        )
     }
 
     private fun cancelCaptureNotification() {
@@ -422,7 +468,6 @@ class BotAccessibilityService : AccessibilityService() {
                     tv.text = "⏸\n" + String.format("%d:%02d",
                         seconds / 60, seconds % 60)
                 }
-                // Bleu = pause ; violet si c'est une pause horaire imposée par PR.Social
                 bg?.setColor(
                     if (hourlyPausedUntil > now) 0xFF6A1B9A.toInt()
                     else 0xFF1976D2.toInt()
@@ -455,14 +500,6 @@ class BotAccessibilityService : AccessibilityService() {
     // LIMITE HORAIRE — détection + lecture du minuteur
     // ============================================================
 
-    /**
-     * Détecte la bannière de pause plateforme :
-     *   « Une pause pour protéger vos comptes »
-     *   « Abonnements Instagram »
-     *   « Limite horaire atteinte : 50 »
-     * et extrait le minuteur d'attente (« Réessayez dans 12 min », « 00:12:34 »…).
-     * Renvoie la durée restante en ms, ou 0 si non détecté / non lisible.
-     */
     private fun detectHourlyLimitRemaining(root: AccessibilityNodeInfo, now: Long): Long {
         val hasHeader = has(root, "une pause pour protéger") ||
             has(root, "limite horaire atteinte") ||
@@ -470,7 +507,6 @@ class BotAccessibilityService : AccessibilityService() {
         lastHourlyDetected = if (hasHeader) now else 0L
         if (!hasHeader) return 0L
 
-        // Anti-spam : on ne reparse pas à chaque tick
         if (now - lastHourlyParse < 700L) {
             return (hourlyPausedUntil - now).coerceAtLeast(0L)
         }
@@ -480,21 +516,14 @@ class BotAccessibilityService : AccessibilityService() {
         collectAllTexts(root, texts)
         val joined = texts.joinToString(" \n ")
 
-        // 1) Minuteurs numériques (00:12:34 ou 12:34)
         var remaining = parseHms(joined) ?: 0L
-
-        // 2) Formulations textuelles (« dans 12 min », « dans 1 h 05 », « dans 45 s »...)
         if (remaining <= 0L) remaining = parseHumanDuration(joined)
-
-        // 3) Si aucune info de temps mais « Réessayer » : petite pause par défaut
         if (remaining <= 0L && has(root, "réessayer")) remaining = 60_000L
 
         return if (remaining > 0L) {
-            // On ajoute une marge de sécurité de 3 s
             val end = now + remaining + 3_000L
             if (end > hourlyPausedUntil) {
                 hourlyPausedUntil = end
-                val mins = ((remaining + 500) / 60_000L)
                 if (now - lastHourlyNote > 5000L) {
                     lastHourlyNote = now
                     note("⏳ Limite horaire Instagram : pause ${remaining / 60_000L} min " +
@@ -520,9 +549,7 @@ class BotAccessibilityService : AccessibilityService() {
         for (i in 0 until n.childCount) collectAllTexts(n.getChild(i), out)
     }
 
-    /** Extrait une durée depuis « HH:MM:SS » ou « MM:SS ». */
     private fun parseHms(s: String): Long? {
-        // HH:MM:SS
         Regex("""(?<!\d)(\d{1,2})\s*:\s*(\d{2})\s*:\s*(\d{2})(?!\d)""")
             .find(s)?.let { m ->
                 val h = m.groupValues[1].toLongOrNull() ?: return@let
@@ -532,7 +559,6 @@ class BotAccessibilityService : AccessibilityService() {
                     return (h * 3600 + mi * 60 + sec) * 1000L
                 }
             }
-        // MM:SS
         Regex("""(?<!\d)(\d{1,3})\s*:\s*(\d{2})(?!\d)""")
             .find(s)?.let { m ->
                 val mi = m.groupValues[1].toLongOrNull() ?: return@let
@@ -544,24 +570,67 @@ class BotAccessibilityService : AccessibilityService() {
         return null
     }
 
-    /** Extrait une durée depuis des formulations humaines. */
     private fun parseHumanDuration(s: String): Long {
         val text = norm(s)
         var total = 0L
-
-        // heur(e)(s) / hours
         Regex("""(\d{1,3})\s*(?:h|heures?|hours?)\b""").find(text)?.let {
             total += (it.groupValues[1].toLongOrNull() ?: 0L) * 3600_000L
         }
-        // minutes
         Regex("""(\d{1,3})\s*(?:min(?:ute)?s?|m)\b""").find(text)?.let {
             total += (it.groupValues[1].toLongOrNull() ?: 0L) * 60_000L
         }
-        // secondes
         Regex("""(\d{1,3})\s*(?:secondes?|secs?|s)\b""").find(text)?.let {
             total += (it.groupValues[1].toLongOrNull() ?: 0L) * 1000L
         }
         return total
+    }
+
+    // ============================================================
+    // WATCHDOG — crash / inactivité
+    // ============================================================
+
+    private fun runWatchdog(now: Long) {
+        if (!running) return
+        val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
+        // En pause = pas d'inactivité
+        if (pauseEnd > now) {
+            lastActionAt = now
+            watchdogStuckSince = 0L
+            watchdogAlerted = false
+            return
+        }
+
+        if (lastActionAt == 0L) lastActionAt = now
+
+        // Détection inactivité : aucune action utile depuis STUCK_MS
+        if (now - lastActionAt > STUCK_MS) {
+            if (watchdogStuckSince == 0L) watchdogStuckSince = now
+
+            // Trop longtemps bloqué → crash probable
+            if (now - watchdogStuckSince > CRASH_MS && !crashAlerted) {
+                crashAlerted = true
+                watchdogAlerted = true
+                vibrate(longArrayOf(0, 800, 300, 800, 300, 800, 300, 800))
+                note("🚨 Bot bloqué depuis ${(now - watchdogStuckSince) / 1000}s")
+                postBotNotification(
+                    CRASH_NOTIFICATION_ID,
+                    "🚨 Bot bloqué",
+                    "Le bot ne fait rien depuis ${((now - watchdogStuckSince) / 1000).toInt()}s. " +
+                        "Il est peut-être crashé ou bloqué."
+                )
+            } else if (!watchdogAlerted) {
+                watchdogAlerted = true
+                vibrate(longArrayOf(0, 400, 200, 400))
+                note("⚠ Bot inactif depuis ${(now - lastActionAt) / 1000}s")
+                postBotNotification(
+                    STUCK_NOTIFICATION_ID,
+                    "⚠ Bot inactif",
+                    "Aucune action depuis ${((now - lastActionAt) / 1000).toInt()}s."
+                )
+            }
+        } else {
+            watchdogStuckSince = 0L
+        }
     }
 
     // ---------- Boucle principale ----------
@@ -572,10 +641,24 @@ class BotAccessibilityService : AccessibilityService() {
         val cfg = config
         val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
 
+        val now = System.currentTimeMillis()
+        lastTickAt = now
+        runWatchdog(now)
+
         try {
             tick()
         } catch (e: Exception) {
-            debug("Erreur : ${e.message}")
+            // === NOUVEAU : alerte crash ===
+            note("💥 Erreur bot : ${e.message}")
+            if (!crashAlerted) {
+                crashAlerted = true
+                vibrate(longArrayOf(0, 800, 300, 800, 300, 800))
+                postBotNotification(
+                    CRASH_NOTIFICATION_ID,
+                    "💥 Le bot a planté",
+                    "Erreur : ${e.message ?: "inconnue"}"
+                )
+            }
         }
 
         if (running) {
@@ -587,21 +670,15 @@ class BotAccessibilityService : AccessibilityService() {
     private fun tick() {
         val now = System.currentTimeMillis()
 
-        // Pause globale active (sécurité interne OU limite horaire plateforme)
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
-        if (pauseEnd > now) {
-            // La bulle tourne déjà, rien d'autre à faire
-            return
-        }
+        if (pauseEnd > now) return
 
-        // Fin de la pause de sécurité
         if (pausedUntil > 0L && pausedUntil <= now) {
             pausedUntil = 0L
             lastProgress = now
             BotState.status = "En cours"
             note("▶ Reprise après la pause de sécurité")
         }
-        // Fin de la limite horaire plateforme
         if (hourlyPausedUntil > 0L && hourlyPausedUntil <= now) {
             hourlyPausedUntil = 0L
             lastProgress = now
@@ -618,13 +695,9 @@ class BotAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
 
-        // ==== PRIORITÉ : lecture du minuteur de limite horaire avant toute tâche ====
+        // ==== PRIORITÉ : limite horaire ====
         val limitRemaining = detectHourlyLimitRemaining(root, now)
-        if (limitRemaining > 0L) {
-            // On bloque les clics de tâche tant que la pause est active
-            return
-        }
-        // (sinon, la bannière a disparu → on continue normalement)
+        if (limitRemaining > 0L) return
 
         onInstagramTask = linkClicked && pkg == INSTAGRAM_PACKAGE
 
@@ -633,7 +706,6 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Délai de secours
         val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
         if (linkClicked && now - linkClickedAt > limit) {
             note("Tâche non terminée dans le délai : abandon")
@@ -641,6 +713,7 @@ class BotAccessibilityService : AccessibilityService() {
             resetFollowState()
             resetPostSubmit()
             abandoning = true
+            markAction()
             if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
             return
         }
@@ -661,6 +734,7 @@ class BotAccessibilityService : AccessibilityService() {
                         postSubmitArmed = false
                         postSubmitBackTries = 0
                         lastPostSubmitBack = 0L
+                        markAction()
                     }
                     return
                 }
@@ -685,10 +759,11 @@ class BotAccessibilityService : AccessibilityService() {
                 resetFollowState()
                 BotState.status = "En cours"
                 note("Retour à la liste des tâches")
+                markAction()
                 return
             }
 
-            // TÂCHE AVEC CAPTURE : 3 BACK depuis la liste
+            // TÂCHE AVEC CAPTURE : 3 BACK
             if (pkg == sheetPkg) {
                 val sheetStillOpen = has(root, "Envoyer pour vérification") ||
                     has(root, "Vérifier mon") ||
@@ -712,6 +787,7 @@ class BotAccessibilityService : AccessibilityService() {
                     resetFollowState()
                     BotState.status = "En cours"
                     note("Retour à la liste des tâches")
+                    markAction()
                     return
                 }
                 if (now - lastPostSubmitBack < 900L) return
@@ -719,13 +795,14 @@ class BotAccessibilityService : AccessibilityService() {
                 postSubmitBackTries++
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 note("Retour post-capture ($postSubmitBackTries/3)")
+                markAction()
                 return
             }
             return
         }
 
         // ============================================================
-        // Bouton « Envoyer pour vérification » présent
+        // Bouton « Envoyer pour vérification »
         // ============================================================
         if (linkClicked && pkg == sheetPkg && has(root, "Envoyer pour vérification")) {
             if (followConfirmed) submitScreenshotTask(root, now)
@@ -762,7 +839,10 @@ class BotAccessibilityService : AccessibilityService() {
                         stopWithAlert("La tâche affichée ne correspond plus au profil suivi")
                         return
                     }
-                    if (clickText(root, "Vérifier mon")) recordVerification(now)
+                    if (clickText(root, "Vérifier mon")) {
+                        recordVerification(now)
+                        markAction()
+                    }
                 }
             } else if (screenshotRequired && followConfirmed) {
                 pickLatestScreenshot(root, now)
@@ -775,11 +855,13 @@ class BotAccessibilityService : AccessibilityService() {
                 if (now - lastCancel > 1500) {
                     lastCancel = now
                     clickText(root, "Oui, annuler")
+                    markAction()
                 }
             } else if (has(root, "Annuler la tâche")) {
                 if (now - lastCancel > 1500) {
                     lastCancel = now
                     clickText(root, "Annuler la tâche")
+                    markAction()
                 }
             } else {
                 abandoning = false
@@ -795,6 +877,7 @@ class BotAccessibilityService : AccessibilityService() {
                     lastCancel = now
                     note("Autre réseau ($title) : annulation confirmée")
                     clickText(root, "Oui, annuler")
+                    markAction()
                 }
             } else if ((has(root, "Vérifier mon") || has(root, "Ajouter une capture")) &&
                 has(root, "Annuler la tâche")
@@ -803,10 +886,12 @@ class BotAccessibilityService : AccessibilityService() {
                     lastCancel = now
                     note("Autre réseau ($title) : annulation de la tâche")
                     clickText(root, "Annuler la tâche")
+                    markAction()
                 }
             } else {
                 note("Autre réseau ($title) : fenêtre fermée")
                 closeSheet(root)
+                markAction()
             }
             return
         }
@@ -815,6 +900,7 @@ class BotAccessibilityService : AccessibilityService() {
             note("Tâche déjà prise, ignorée")
             rememberHandle(root)
             closeSheet(root)
+            markAction()
             return
         }
 
@@ -831,6 +917,7 @@ class BotAccessibilityService : AccessibilityService() {
                     note("Réessayer (essai $retryCount)")
                     clickText(root, "Réessayer")
                 }
+                markAction()
             }
             return
         }
@@ -839,6 +926,7 @@ class BotAccessibilityService : AccessibilityService() {
         if (has(root, "n'est plus active")) {
             rememberHandle(root)
             closeSheet(root)
+            markAction()
             return
         }
 
@@ -848,11 +936,12 @@ class BotAccessibilityService : AccessibilityService() {
                 has(root, "collez le commentaire"))
         ) {
             closeSheet(root)
+            markAction()
             return
         }
 
         // ============================================================
-        // "Trouver des tâches similaires" — fenêtre d'abonnements
+        // "Trouver des tâches similaires"
         // ============================================================
         if (has(root, "Trouver des tâches similaires")) {
             handleSimilarTasksButton(root, now)
@@ -868,6 +957,7 @@ class BotAccessibilityService : AccessibilityService() {
         if (has(root, "autre tâche en cours")) {
             note("Ouverture de l'autre tâche en cours")
             clickText(root, "Ouvrir l'autre tâche")
+            markAction()
             return
         }
 
@@ -898,6 +988,7 @@ class BotAccessibilityService : AccessibilityService() {
                 linkClicked = true
                 linkClickedAt = now
                 lastProgress = now
+                markAction()
                 if (needsShot) {
                     note("Profil @$handle ouvert : le bot va suivre, prends ta capture puis reviens")
                 } else {
@@ -916,16 +1007,112 @@ class BotAccessibilityService : AccessibilityService() {
         if (has(root, "Tâche en cours") && has(root, "Continuer")) {
             note("Reprise de la tâche en cours")
             clickText(root, "Continuer")
+            markAction()
+            return
+        }
+
+        // === NOUVEAU : bouton "Trouver des tâches" sur l'onglet Instagram ===
+        if (pkg == INSTAGRAM_PACKAGE && (has(root, "Trouver des tâches") ||
+                has(root, "tâches disponibles") ||
+                has(root, "Tâches"))
+        ) {
+            handleInstagramFindTasks(root, now)
+            return
+        }
+
+        // === NOUVEAU : onglet Instagram (logo) dans la barre de navigation ===
+        // Si on est sur la liste PR.Social et qu'on voit le logo Instagram dans la barre du bas
+        if (has(root, "Instagram") && onList(root)) {
+            handleInstagramTab(root, now)
             return
         }
 
         if (openNextSubscription(root)) {
             lastProgress = now
             note("Tâche d'abonnement ouverte")
+            markAction()
             return
         }
 
         if (onList(root)) refreshList()
+    }
+
+    // ============================================================
+    // === NOUVEAU : Gestion de l'onglet Instagram (logo) ===
+    // ============================================================
+
+    private fun handleInstagramTab(root: AccessibilityNodeInfo, now: Long) {
+        // Identité de l'onglet pour anti-boucle
+        val identity = "tab_ig"
+        if (identity != lastInstagramTabIdentity) {
+            lastInstagramTabIdentity = identity
+            instagramTabTries = 0
+        }
+
+        if (now - lastInstagramTabClick < 2000L) return
+
+        // Anti-boucle : si on a déjà cliqué 3x sans succès, on laisse tomber
+        if (instagramTabTries >= 3) {
+            if (onInstagramTab) return
+            // Une seule tentative de plus puis reset
+            instagramTabTries = 0
+            return
+        }
+
+        lastInstagramTabClick = now
+        instagramTabTries++
+
+        // Recherche du logo/bouton Instagram dans la barre de navigation
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "Instagram", candidates)
+
+        // Filtre : le logo est en bas de l'écran
+        val display = resources.displayMetrics
+        val bottomThreshold = display.heightPixels * 0.82f
+
+        for (node in candidates) {
+            if (!node.isVisibleToUser) continue
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            // On cible uniquement le bas de l'écran (barre de navigation)
+            if (r.top < bottomThreshold) continue
+
+            // Anti-boucle : on ne clique que si on est déjà sur la liste des tâches
+            if (onList(root)) {
+                if (clickNode(node)) {
+                    onInstagramTab = true
+                    markAction()
+                    note("Onglet Instagram cliqué (essai $instagramTabTries)")
+                    return
+                }
+            }
+        }
+    }
+
+    // === NOUVEAU : bouton "Trouver des tâches" sur l'onglet Instagram ===
+    private fun handleInstagramFindTasks(root: AccessibilityNodeInfo, now: Long) {
+        // Anti-boucle : ne reclique pas trop vite
+        if (now - lastInstagramTabClick < 2500L) return
+        lastInstagramTabClick = now
+
+        val labels = listOf(
+            "Trouver des tâches",
+            "Trouver des taches",
+            "tâches disponibles",
+            "Découvrir des tâches"
+        )
+
+        for (label in labels) {
+            if (has(root, label)) {
+                if (clickText(root, label) || tapText(root, label)) {
+                    onInstagramTab = false
+                    instagramTabTries = 0
+                    markAction()
+                    note("« $label » cliqué depuis l'onglet Instagram")
+                    return
+                }
+            }
+        }
     }
 
     // ---------- Anti-boucle « Trouver des tâches similaires » ----------
@@ -946,6 +1133,7 @@ class BotAccessibilityService : AccessibilityService() {
             rememberHandle(root)
             closeSheet(root)
             resetSimilarGuard()
+            markAction()
             return
         }
 
@@ -966,6 +1154,7 @@ class BotAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        markAction()
     }
 
     // ---------- Anti-boucle sur « Commencer » ----------
@@ -1000,8 +1189,8 @@ class BotAccessibilityService : AccessibilityService() {
 
         if (startClickTries <= 3) {
             note("Commencer cliqué (essai $startClickTries)")
-            if (clickText(root, "Commencer")) return
-            if (tapText(root, "Commencer")) return
+            if (clickText(root, "Commencer")) { markAction(); return }
+            if (tapText(root, "Commencer")) { markAction(); return }
         }
 
         if (startClickTries <= 5) {
@@ -1013,6 +1202,7 @@ class BotAccessibilityService : AccessibilityService() {
                 visible.getBoundsInScreen(r)
                 note("Anti-boucle : tap ciblé sur Commencer")
                 tap(r.exactCenterX(), r.exactCenterY())
+                markAction()
                 return
             }
         }
@@ -1022,6 +1212,7 @@ class BotAccessibilityService : AccessibilityService() {
             rememberHandle(root)
             closeSheet(root)
             resetStartGuard()
+            markAction()
         }
     }
 
@@ -1082,6 +1273,7 @@ class BotAccessibilityService : AccessibilityService() {
                 if (clickText(root, label)) {
                     cancelCaptureNotification()
                     recordVerification(now)
+                    markAction()
                     return
                 }
             }
@@ -1095,6 +1287,7 @@ class BotAccessibilityService : AccessibilityService() {
         lastOpenPicker = now
         note("Ouverture du sélecteur de capture")
         clickText(root, "Ajouter une capture")
+        markAction()
     }
 
     // ---------- Sélecteur : plus récente + OK ----------
@@ -1117,6 +1310,7 @@ class BotAccessibilityService : AccessibilityService() {
             for (label in confirmLabels) {
                 if (has(root, label) && clickText(root, label)) {
                     note("Sélecteur : confirmation « $label »")
+                    markAction()
                     return
                 }
             }
@@ -1145,6 +1339,7 @@ class BotAccessibilityService : AccessibilityService() {
         imageTapTries = 0
         note("Sélecteur : image la plus récente sélectionnée")
         tap(first.exactCenterX(), first.exactCenterY())
+        markAction()
     }
 
     private fun collectPickerItems(n: AccessibilityNodeInfo?, out: MutableList<Rect>) {
@@ -1195,6 +1390,7 @@ class BotAccessibilityService : AccessibilityService() {
                 tap(d.widthPixels / 2f, d.heightPixels * 0.93f)
             }
         }
+        markAction()
     }
 
     private fun tapText(root: AccessibilityNodeInfo, text: String): Boolean {
@@ -1220,7 +1416,7 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Profil Instagram ----------
 
     private val profileLinkRegex = Regex(
-        """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
+                """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
         RegexOption.IGNORE_CASE
     )
 
@@ -1307,6 +1503,8 @@ class BotAccessibilityService : AccessibilityService() {
         val action = findProfileAction(root, handle)
         if (action == null) return
 
+        if (followDetectedAt == 0L) followDetectedAt = now
+
         when {
             matchesLabel(action, requestedLabels) ->
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
@@ -1315,16 +1513,49 @@ class BotAccessibilityService : AccessibilityService() {
                 if (now - lastFollowClick < 1500L) return
                 lastFollowClick = now
                 followClickTries++
-                if (followClickTries > 5) {
+                if (followClickTries > 6) {
                     note("Bouton Suivre cliqué plusieurs fois, attente de confirmation")
                     return
                 }
+
                 note("Clic sur « Suivre » pour @$handle (essai $followClickTries)")
-                if (!clickNode(action)) {
-                    val r = Rect()
-                    action.getBoundsInScreen(r)
-                    if (r.width() > 0 && r.height() > 0) {
-                        tap(r.exactCenterX(), r.exactCenterY())
+
+                // === NOUVEAU : fallback renforcé click -> tap ciblé -> tap bounds ===
+                var clicked = false
+                when (followClickTries % 3) {
+                    1 -> clicked = clickNode(action)
+                    2 -> {
+                        val r = Rect()
+                        action.getBoundsInScreen(r)
+                        if (r.width() > 0 && r.height() > 0) {
+                            clicked = tap(r.exactCenterX(), r.exactCenterY())
+                        }
+                    }
+                    else -> {
+                        // Tap sur le parent du bouton (plus fiable quand le libellé est
+                        // un enfant non cliquable)
+                        val parent = action.parent
+                        val target = parent ?: action
+                        val r = Rect()
+                        target.getBoundsInScreen(r)
+                        if (r.width() > 0 && r.height() > 0) {
+                            clicked = tap(r.exactCenterX(), r.exactCenterY())
+                        }
+                    }
+                }
+
+                if (clicked) {
+                    markAction()
+                } else {
+                    // Un clic raté = on retape tout de suite le parent après cooldown
+                    if (now - lastFollowTapFallback > 800L) {
+                        lastFollowTapFallback = now
+                        val r = Rect()
+                        action.getBoundsInScreen(r)
+                        if (r.width() > 0 && r.height() > 0) {
+                            tap(r.exactCenterX(), r.exactCenterY())
+                            markAction()
+                        }
                     }
                 }
             }
@@ -1333,6 +1564,7 @@ class BotAccessibilityService : AccessibilityService() {
                 if (!followConfirmed) {
                     followConfirmed = true
                     lastProgress = now
+                    markAction()
                     if (screenshotRequired) {
                         note("Abonnement à @$handle confirmé : prends ta capture puis reviens")
                         notifyCaptureNeeded(handle)
@@ -1350,7 +1582,7 @@ class BotAccessibilityService : AccessibilityService() {
         "limitons certaines activités", "we limit how often"
     )
 
-        private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
+    private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
     private fun returnToPlatform() {
@@ -1364,6 +1596,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         lastReturnAttempt = now
         returnAttempts++
+        markAction()
 
         if (returnAttempts % 4 != 0) {
             performGlobalAction(GLOBAL_ACTION_BACK)
@@ -1431,6 +1664,7 @@ class BotAccessibilityService : AccessibilityService() {
                 sameSheetOpenCount = 0
                 lastStartSheetIdentity = ""
                 resetSimilarGuard()
+                markAction()
                 return true
             }
         }
@@ -1487,6 +1721,7 @@ class BotAccessibilityService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
             .build()
         dispatchGesture(gesture, null, null)
+        markAction()
     }
 
     // ---------- Fenêtres et titres ----------
@@ -1526,6 +1761,7 @@ class BotAccessibilityService : AccessibilityService() {
         anchor.getBoundsInScreen(bounds)
         val width = resources.displayMetrics.widthPixels
         tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
+        markAction()
     }
 
     // Tout titre « <action> sur <réseau> » (Regarder sur Telegram, etc.)
@@ -1596,6 +1832,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        // 1) Clic accessibility
         var cur: AccessibilityNodeInfo? = n
         while (cur != null) {
             try {
@@ -1612,7 +1849,7 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Fallback : tap au centre des bounds
+        // 2) Fallback : tap au centre des bounds
         return try {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
@@ -1660,8 +1897,14 @@ class BotAccessibilityService : AccessibilityService() {
         private const val FOLLOW_TIMEOUT_MS = 3 * 60_000L
         private const val FOLLOW_TIMEOUT_SHOT_MS = 6 * 60_000L
         private const val INSTAGRAM_PACKAGE = "com.instagram.android"
-        private const val CAPTURE_CHANNEL_ID = "capture_needed"
+        private const val BOT_CHANNEL_ID = "bot_alerts"
         private const val CAPTURE_NOTIFICATION_ID = 4242
+        private const val STUCK_NOTIFICATION_ID = 4243
+        private const val CRASH_NOTIFICATION_ID = 4244
+
+        // === NOUVEAU : seuils du watchdog ===
+        private const val STUCK_MS = 45_000L   // 45 s sans action → alerte « inactif »
+        private const val CRASH_MS = 90_000L   // 90 s sans action → alerte « bloqué / crash »
 
         var instance: BotAccessibilityService? = null
             private set
