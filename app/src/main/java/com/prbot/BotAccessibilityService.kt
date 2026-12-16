@@ -768,8 +768,17 @@ class BotAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // TÂCHE AVEC CAPTURE : 3 BACK depuis la liste
+                        // TÂCHE AVEC CAPTURE : 3 BACK depuis la liste
             if (pkg == sheetPkg) {
+                if (has(root, "Tâche suivante") && !has(root, "envoyé pour vérification") &&
+                    now - lastNextTaskClick > 4000L
+                ) {
+                    lastNextTaskClick = now
+                    note("Clic tardif sur « Tâche suivante »")
+                    if (!clickText(root, "Tâche suivante")) tapText(root, "Tâche suivante")
+                    return
+                }
+
                 val sheetStillOpen = has(root, "Envoyer pour vérification") ||
                     has(root, "Vérifier mon") ||
                     has(root, "Ajouter une capture") ||
@@ -783,6 +792,15 @@ class BotAccessibilityService : AccessibilityService() {
                         postSubmitBackTries = 0
                         note("Envoi des 3 retours (après capture)")
                     } else {
+                        // Une nouvelle tâche s'est ouverte : on sort de la phase post-envoi
+                        if (sheetStillOpen && now - lastNextTaskClick > 4000L &&
+                            !has(root, "En vérification") && !has(root, "Tâche suivante")
+                        ) {
+                            note("Nouvelle fenêtre ouverte : fin de la phase post-envoi")
+                            resetPostSubmit()
+                            resetFollowState()
+                            BotState.status = "En cours"
+                        }
                         return
                     }
                 }
