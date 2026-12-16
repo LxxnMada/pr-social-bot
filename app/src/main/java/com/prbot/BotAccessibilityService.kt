@@ -466,7 +466,7 @@ class BotAccessibilityService : AccessibilityService() {
         logView = null
     }
 
-        private fun showLogView(manager: WindowManager) {
+            private fun showLogView(manager: WindowManager) {
         if (logView != null) return
         val d = resources.displayMetrics
         val lv = TextView(this).apply {
@@ -474,13 +474,9 @@ class BotAccessibilityService : AccessibilityService() {
             textSize = 10f
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(0xFF00FF41.toInt())
+            setShadowLayer(3f, 0f, 0f, 0xFF000000.toInt())
             val p = (6 * d.density).toInt()
             setPadding(p, p, p, p)
-            background = GradientDrawable().apply {
-                cornerRadius = 8 * d.density
-                setColor(0xCC000000.toInt())
-                setStroke((1 * d.density).toInt(), 0xFF00FF41.toInt())
-            }
         }
         val lp = WindowManager.LayoutParams(
             (d.widthPixels * 0.62f).toInt(),
