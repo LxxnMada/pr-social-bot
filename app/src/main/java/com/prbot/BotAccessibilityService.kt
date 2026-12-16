@@ -751,7 +751,7 @@ class BotAccessibilityService : AccessibilityService() {
                 }
 
                 if (lastPostSubmitPendingAt == 0L) lastPostSubmitPendingAt = submittedAt
-                if (now - lastPostSubmitPendingAt > 5000L) {
+                if (now - lastPostSubmitPendingAt > 30000L) {
                     note("Bouton « Tâche suivante » introuvable : on continue")
                     nextTaskClicked = true
                     postSubmitArmed = false
