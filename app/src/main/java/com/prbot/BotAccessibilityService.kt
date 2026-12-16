@@ -78,20 +78,20 @@ class BotAccessibilityService : AccessibilityService() {
     private var nextTries = 0
     private var lastNextClick = 0L
 
-    // === NOUVEAU : Follow retry renforcé ===
+    // === Follow retry renforcé ===
     private var lastFollowClick = 0L
     private var followClickTries = 0
     private var lastFollowTapFallback = 0L
     private var followDetectedAt = 0L
 
-    // === NOUVEAU : Onglet Instagram (logo) ===
+    // === Onglet Instagram (logo) ===
     private var lastInstagramTabClick = 0L
     private var instagramTabTries = 0
     private var lastInstagramTabIdentity = ""
     private var onInstagramTab = false
 
-    // === NOUVEAU : Watchdog crash / inactivité ===
-    private var lastActionAt = 0L              // dernière action utile (clic, tap, navigation)
+    // === Watchdog crash / inactivité ===
+    private var lastActionAt = 0L
     private var lastWatchdogAlert = 0L
     private var watchdogStartedAt = 0L
     private var watchdogStuckSince = 0L
@@ -225,6 +225,7 @@ class BotAccessibilityService : AccessibilityService() {
         lastNextClick = 0L
         verifiedSinceBreak = 0
         pausedUntil = 0L
+        hourlyPausedUntil = 0L
         currentReward = 0.0
         lastProgress = System.currentTimeMillis()
         watchdogStartedAt = lastProgress
@@ -232,7 +233,9 @@ class BotAccessibilityService : AccessibilityService() {
         BotState.resetSession()
         BotState.status = "En cours"
         BotState.log("▶ Démarrage")
-        loop()
+        handler.removeCallbacksAndMessages(null)
+        handler.post(bubbleTick)
+        handler.post { loop() }
     }
 
     fun stopBot(reason: String = "Arrêté") {
@@ -261,11 +264,11 @@ class BotAccessibilityService : AccessibilityService() {
         BotState.log(msg)
     }
 
-    /** Marque une action utile (pour le watchdog). */
     private fun markAction() {
         lastActionAt = System.currentTimeMillis()
         watchdogStuckSince = 0L
         watchdogAlerted = false
+        crashAlerted = false
     }
 
     @Suppress("DEPRECATION")
@@ -454,6 +457,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun refreshBubble() {
+        if (!running && bubble == null) return
         val tv = bubble ?: return
         val bg = tv.background as? GradientDrawable
         val now = System.currentTimeMillis()
@@ -508,7 +512,7 @@ class BotAccessibilityService : AccessibilityService() {
     private fun detectHourlyLimitRemaining(root: AccessibilityNodeInfo, now: Long): Long {
         val hasHeader = has(root, "une pause pour protéger") ||
             has(root, "limite horaire atteinte") ||
-            has(root, "limite horaire") && has(root, "réessayer")
+            (has(root, "limite horaire") && has(root, "réessayer"))
         lastHourlyDetected = if (hasHeader) now else 0L
         if (!hasHeader) return 0L
 
@@ -597,7 +601,6 @@ class BotAccessibilityService : AccessibilityService() {
     private fun runWatchdog(now: Long) {
         if (!running) return
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
-        // En pause = pas d'inactivité
         if (pauseEnd > now) {
             lastActionAt = now
             watchdogStuckSince = 0L
@@ -607,11 +610,9 @@ class BotAccessibilityService : AccessibilityService() {
 
         if (lastActionAt == 0L) lastActionAt = now
 
-        // Détection inactivité : aucune action utile depuis STUCK_MS
         if (now - lastActionAt > STUCK_MS) {
             if (watchdogStuckSince == 0L) watchdogStuckSince = now
 
-            // Trop longtemps bloqué → crash probable
             if (now - watchdogStuckSince > CRASH_MS && !crashAlerted) {
                 crashAlerted = true
                 watchdogAlerted = true
@@ -653,7 +654,6 @@ class BotAccessibilityService : AccessibilityService() {
         try {
             tick()
         } catch (e: Exception) {
-            // === NOUVEAU : alerte crash ===
             note("💥 Erreur bot : ${e.message}")
             if (!crashAlerted) {
                 crashAlerted = true
@@ -668,7 +668,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         if (running) {
             val delay = if (linkClicked) 350L else base + jitter(base, cfg?.jitterPercent ?: 10)
-            handler.postDelayed({ loop() }, delay)
+            handler.postDelayed({ loop() }, delay.coerceAtLeast(100L))
         }
     }
 
@@ -894,9 +894,12 @@ class BotAccessibilityService : AccessibilityService() {
                     markAction()
                 }
             } else {
-                note("Autre réseau ($title) : fenêtre fermée")
-                closeSheet(root)
-                markAction()
+                if (now - lastClose > 1500) {
+                    note("Autre réseau ($title) : fenêtre fermée")
+                    closeSheet(root)
+                    lastCancel = now
+                    markAction()
+                }
             }
             return
         }
@@ -1016,7 +1019,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // === NOUVEAU : bouton "Trouver des tâches" sur l'onglet Instagram ===
+        // === bouton "Trouver des tâches" sur l'onglet Instagram ===
         if (pkg == INSTAGRAM_PACKAGE && (has(root, "Trouver des tâches") ||
                 has(root, "tâches disponibles") ||
                 has(root, "Tâches"))
@@ -1025,8 +1028,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // === NOUVEAU : onglet Instagram (logo) dans la barre de navigation ===
-        // Si on est sur la liste PR.Social et qu'on voit le logo Instagram dans la barre du bas
+        // === onglet Instagram (logo) dans la barre de navigation ===
         if (has(root, "Instagram") && onList(root)) {
             handleInstagramTab(root, now)
             return
@@ -1043,11 +1045,10 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     // ============================================================
-    // === NOUVEAU : Gestion de l'onglet Instagram (logo) ===
+    // === Gestion de l'onglet Instagram (logo) ===
     // ============================================================
 
     private fun handleInstagramTab(root: AccessibilityNodeInfo, now: Long) {
-        // Identité de l'onglet pour anti-boucle
         val identity = "tab_ig"
         if (identity != lastInstagramTabIdentity) {
             lastInstagramTabIdentity = identity
@@ -1056,22 +1057,15 @@ class BotAccessibilityService : AccessibilityService() {
 
         if (now - lastInstagramTabClick < 2000L) return
 
-        // Anti-boucle : si on a déjà cliqué 3x sans succès, on laisse tomber
         if (instagramTabTries >= 3) {
             if (onInstagramTab) return
-            // Une seule tentative de plus puis reset
             instagramTabTries = 0
             return
         }
 
-        lastInstagramTabClick = now
-        instagramTabTries++
-
-        // Recherche du logo/bouton Instagram dans la barre de navigation
         val candidates = mutableListOf<AccessibilityNodeInfo>()
         findAll(root, "Instagram", candidates)
 
-        // Filtre : le logo est en bas de l'écran
         val display = resources.displayMetrics
         val bottomThreshold = display.heightPixels * 0.82f
 
@@ -1079,11 +1073,11 @@ class BotAccessibilityService : AccessibilityService() {
             if (!node.isVisibleToUser) continue
             val r = Rect()
             node.getBoundsInScreen(r)
-            // On cible uniquement le bas de l'écran (barre de navigation)
             if (r.top < bottomThreshold) continue
 
-            // Anti-boucle : on ne clique que si on est déjà sur la liste des tâches
             if (onList(root)) {
+                lastInstagramTabClick = now
+                instagramTabTries++
                 if (clickNode(node)) {
                     onInstagramTab = true
                     markAction()
@@ -1094,9 +1088,7 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
-    // === NOUVEAU : bouton "Trouver des tâches" sur l'onglet Instagram ===
     private fun handleInstagramFindTasks(root: AccessibilityNodeInfo, now: Long) {
-        // Anti-boucle : ne reclique pas trop vite
         if (now - lastInstagramTabClick < 2500L) return
         lastInstagramTabClick = now
 
@@ -1421,13 +1413,14 @@ class BotAccessibilityService : AccessibilityService() {
     // ---------- Profil Instagram ----------
 
     private val profileLinkRegex = Regex(
-                """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
+        """(?:^|[\s(])(?:https?://)?(?:www\.|m\.)?instagram\.com/([a-z0-9._]{1,30})/?(?=$|[\s?#)])""",
         RegexOption.IGNORE_CASE
     )
 
     private val nonProfilePaths = setOf(
         "p", "reel", "reels", "stories", "explore", "accounts", "direct", "about", "challenge"
     )
+
     private fun findProfileLink(root: AccessibilityNodeInfo): Pair<AccessibilityNodeInfo, String>? {
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         findAll(root, "instagram.com", nodes)
@@ -1451,7 +1444,7 @@ class BotAccessibilityService : AccessibilityService() {
     private val followedLabels = setOf("abonné(e)", "abonné", "abonnée", "following", "suivi(e)", "suivi")
     private val requestedLabels = setOf("demandé", "demandé(e)", "demandée", "requested")
     private val followLabels = setOf("suivre", "follow")
-    private val followStateLabels = followLabels + followedLabels + requestedLabels
+        private val followStateLabels = followLabels + followedLabels + requestedLabels
 
     private val postsPattern = Regex("""\b(?:publications?|posts?)\b""")
     private val followersPattern = Regex("""\b(?:abonnés|abonnées|followers)\b""")
@@ -1524,7 +1517,6 @@ class BotAccessibilityService : AccessibilityService() {
 
                 note("Clic sur « Suivre » pour @$handle (essai $followClickTries)")
 
-                // === NOUVEAU : fallback renforcé click -> tap ciblé -> tap bounds ===
                 var clicked = false
                 when (followClickTries % 3) {
                     1 -> clicked = clickNode(action)
@@ -1536,8 +1528,6 @@ class BotAccessibilityService : AccessibilityService() {
                         }
                     }
                     else -> {
-                        // Tap sur le parent du bouton (plus fiable quand le libellé est
-                        // un enfant non cliquable)
                         val parent = action.parent
                         val target = parent ?: action
                         val r = Rect()
@@ -1551,7 +1541,6 @@ class BotAccessibilityService : AccessibilityService() {
                 if (clicked) {
                     markAction()
                 } else {
-                    // Un clic raté = on retape tout de suite le parent après cooldown
                     if (now - lastFollowTapFallback > 800L) {
                         lastFollowTapFallback = now
                         val r = Rect()
@@ -1836,7 +1825,6 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun clickNode(n: AccessibilityNodeInfo): Boolean {
-        // 1) Clic accessibility
         var cur: AccessibilityNodeInfo? = n
         while (cur != null) {
             try {
@@ -1844,7 +1832,6 @@ class BotAccessibilityService : AccessibilityService() {
                     return true
                 }
             } catch (_: Exception) {
-                // Nœud détaché : on continue avec le parent ou on retombe sur le tap
             }
             cur = try {
                 cur.parent
@@ -1853,7 +1840,6 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2) Fallback : tap au centre des bounds
         return try {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
@@ -1906,12 +1892,10 @@ class BotAccessibilityService : AccessibilityService() {
         private const val STUCK_NOTIFICATION_ID = 4243
         private const val CRASH_NOTIFICATION_ID = 4244
 
-        // === NOUVEAU : seuils du watchdog ===
-        private const val STUCK_MS = 45_000L   // 45 s sans action → alerte « inactif »
-        private const val CRASH_MS = 90_000L   // 90 s sans action → alerte « bloqué / crash »
+        private const val STUCK_MS = 45_000L
+        private const val CRASH_MS = 90_000L
 
         var instance: BotAccessibilityService? = null
             private set
     }
 }
-   
