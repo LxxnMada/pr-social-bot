@@ -709,7 +709,7 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Délai de secours
+                // Délai de secours
         val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
         if (linkClicked && now - linkClickedAt > limit) {
             note("Tâche non terminée dans le délai : abandon")
@@ -718,6 +718,18 @@ class BotAccessibilityService : AccessibilityService() {
             resetPostSubmit()
             abandoning = true
             if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
+        // Fenêtre « En vérification » restée ouverte : on clique sur « Tâche suivante »
+        if (!postSubmitActive && !linkClicked &&
+            has(root, "En vérification") && has(root, "Tâche suivante")
+        ) {
+            if (now - lastNextClick > 1500L) {
+                lastNextClick = now
+                note("Fenêtre « En vérification » : clic sur « Tâche suivante »")
+                if (!clickText(root, "Tâche suivante")) tapText(root, "Tâche suivante")
+            }
             return
         }
 
