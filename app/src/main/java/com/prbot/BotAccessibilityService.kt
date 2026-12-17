@@ -842,8 +842,12 @@ class BotAccessibilityService : AccessibilityService() {
             if (linkClicked) {
                 if (screenshotRequired) {
                     handleInstagramProfile(root, now)
-                } else if (followConfirmed) {
-                    returnToPlatform()
+                                } else if (followConfirmed) {
+                    if (now - followConfirmedAt < 3500L) {
+                        handleInstagramProfile(root, now)
+                    } else {
+                        returnToPlatform()
+                    }
                 } else {
                     handleInstagramProfile(root, now)
                 }
@@ -1426,6 +1430,12 @@ class BotAccessibilityService : AccessibilityService() {
             matchesLabel(action, followLabels) -> {
                 if (now - lastFollowClick < 1500L) return
                 lastFollowClick = now
+            matchesLabel(action, followLabels) -> {
+                if (followConfirmed) {
+                    followConfirmed = false
+                    note("« Suivre » est revenu : abonnement non pris, nouvel essai")
+                }
+                if (now - lastFollowClick < 1500L) return
                 followClickTries++
                 if (followClickTries > 5) {
                     note("Bouton Suivre cliqué plusieurs fois, attente de confirmation")
