@@ -52,6 +52,9 @@ class BotAccessibilityService : AccessibilityService() {
     private var postSubmitActive = false
     private var nextTaskClicked = false
     private var lastNextTaskClick = 0L
+    private var followConfirmedAt = 0L
+    private var recheckAt = 0L
+    private var recheckTries = 0
     private var submittedAt = 0L
     private var postSubmitBackTries = 0
     private var lastPostSubmitBack = 0L
@@ -1418,7 +1421,7 @@ class BotAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
+        private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
         val handle = expectedHandle ?: return
         val action = findProfileAction(root, handle)
         if (action == null) return
@@ -1428,14 +1431,12 @@ class BotAccessibilityService : AccessibilityService() {
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
 
             matchesLabel(action, followLabels) -> {
-                if (now - lastFollowClick < 1500L) return
-                lastFollowClick = now
-            matchesLabel(action, followLabels) -> {
                 if (followConfirmed) {
                     followConfirmed = false
                     note("« Suivre » est revenu : abonnement non pris, nouvel essai")
                 }
                 if (now - lastFollowClick < 1500L) return
+                lastFollowClick = now
                 followClickTries++
                 if (followClickTries > 5) {
                     note("Bouton Suivre cliqué plusieurs fois, attente de confirmation")
@@ -1454,6 +1455,7 @@ class BotAccessibilityService : AccessibilityService() {
             matchesLabel(action, followedLabels) -> {
                 if (!followConfirmed) {
                     followConfirmed = true
+                    followConfirmedAt = now
                     lastProgress = now
                     if (screenshotRequired) {
                         note("Abonnement à @$handle confirmé : prends ta capture puis reviens")
@@ -1466,7 +1468,6 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
     }
-
     private val blockTexts = listOf(
         "action bloquée", "action blocked", "réessayez plus tard", "try again later",
         "limitons certaines activités", "we limit how often"
