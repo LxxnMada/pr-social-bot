@@ -736,6 +736,28 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
+                // PR.Social répond « Un peu trop vite » : on patiente puis on revérifie
+        if (pkg != INSTAGRAM_PACKAGE &&
+            (has(root, "Un peu trop vite") || has(root, "Revérifier"))
+        ) {
+            lastPostSubmitPendingAt = now
+            if (recheckAt == 0L) {
+                recheckAt = now
+                note("Trop vite : attente avant nouvelle vérification")
+                return
+            }
+            if (now - recheckAt < 2500L) return
+            recheckAt = 0L
+            recheckTries++
+            if (recheckTries > 4) {
+                stopWithAlert("PR.Social refuse la vérification : abonnement non pris en compte")
+                return
+            }
+            note("Revérifier (essai $recheckTries)")
+            if (!clickText(root, "Revérifier")) tapText(root, "Revérifier")
+            return
+        }
+
         // ============================================================
         // PHASE POST-SOUMISSION
         // ============================================================
@@ -846,7 +868,7 @@ class BotAccessibilityService : AccessibilityService() {
                 if (screenshotRequired) {
                     handleInstagramProfile(root, now)
                                 } else if (followConfirmed) {
-                    if (now - followConfirmedAt < 3500L) {
+                    if (now - followConfirmedAt < 800L) {
                         handleInstagramProfile(root, now)
                     } else {
                         returnToPlatform()
