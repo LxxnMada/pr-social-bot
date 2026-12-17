@@ -55,6 +55,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var followConfirmedAt = 0L
     private var recheckAt = 0L
     private var recheckTries = 0
+    private var recheckReopened = false
     private var submittedAt = 0L
     private var postSubmitBackTries = 0
     private var lastPostSubmitBack = 0L
@@ -148,6 +149,10 @@ class BotAccessibilityService : AccessibilityService() {
         returnAttempts = 0
         lastFollowClick = 0L
         followClickTries = 0
+        followConfirmedAt = 0L
+        recheckAt = 0L
+        recheckTries = 0
+        recheckReopened = false
         submittedAt = 0L
         lastPostSubmitPendingAt = 0L
         cancelCaptureNotification()
@@ -736,27 +741,57 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-                // PR.Social répond « Un peu trop vite » : on patiente puis on revérifie
-        if (pkg != INSTAGRAM_PACKAGE &&
+        // « Un peu trop vite » : on revérifie le suivi sur Instagram AVANT de revérifier
+        if (linkClicked && !screenshotRequired && sheetPkg.isNotEmpty() && pkg == sheetPkg &&
             (has(root, "Un peu trop vite") || has(root, "Revérifier"))
         ) {
-            lastPostSubmitPendingAt = now
-            if (recheckAt == 0L) {
-                recheckAt = now
-                note("Trop vite : attente avant nouvelle vérification")
+            if (!recheckReopened) {
+                recheckReopened = true
+                recheckTries++
+                if (recheckTries > 3) {
+                    stopWithAlert("Vérification refusée plusieurs fois : abonnement non pris en compte")
+                    return
+                }
+                followConfirmed = false
+                followConfirmedAt = 0L
+                followClickTries = 0
+                lastFollowClick = 0L
+                returnAttempts = 0
+                lastReturnAttempt = 0L
+                recheckAt = 0L
+                resetPostSubmit()
+                note("Trop vite : on rouvre le profil pour revérifier le suivi")
+            }
+
+            if (!followConfirmed) {
+                if (now - recheckAt > 2500L) {
+                    recheckAt = now
+                    val link = findProfileLink(root)
+                    if (link == null || link.second != expectedHandle) {
+                        stopWithAlert("Profil introuvable pour la revérification")
+                        return
+                    }
+                    if (clickNode(link.first)) linkClickedAt = now
+                }
                 return
             }
-            if (now - recheckAt < 2500L) return
-            recheckAt = 0L
-            recheckTries++
-            if (recheckTries > 4) {
-                stopWithAlert("PR.Social refuse la vérification : abonnement non pris en compte")
-                return
+
+            if (now - recheckAt < 800L) return
+            recheckAt = now
+            note("Suivi reconfirmé : Revérifier")
+            if (clickText(root, "Revérifier") || tapText(root, "Revérifier")) {
+                recheckReopened = false
+                postSubmitActive = true
+                nextTaskClicked = false
+                lastNextTaskClick = 0L
+                postSubmitBackTries = 0
+                lastPostSubmitBack = 0L
+                postSubmitArmed = false
+                submittedAt = now
+                lastPostSubmitPendingAt = now
             }
-            note("Revérifier (essai $recheckTries)")
-            if (!clickText(root, "Revérifier")) tapText(root, "Revérifier")
             return
-        }
+        } 
 
         // ============================================================
         // PHASE POST-SOUMISSION
