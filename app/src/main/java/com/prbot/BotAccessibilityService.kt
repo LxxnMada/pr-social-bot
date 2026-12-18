@@ -957,29 +957,17 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Titre : uniquement Abonnement sur Instagram
-        val title = sheetTitle(root)
-        if (title != null && !norm(title).contains("abonnement sur instagram")) {
-            if (has(root, "Oui, annuler")) {
-                if (now - lastCancel > 1500) {
-                    lastCancel = now
-                    note("Autre réseau ($title) : annulation confirmée")
-                    clickText(root, "Oui, annuler")
-                }
-            } else if ((has(root, "Vérifier mon") || has(root, "Ajouter une capture")) &&
-                has(root, "Annuler la tâche")
-            ) {
-                if (now - lastCancel > 1500) {
-                    lastCancel = now
-                    note("Autre réseau ($title) : annulation de la tâche")
-                    clickText(root, "Annuler la tâche")
-                }
-            } else {
-                note("Autre réseau ($title) : fenêtre fermée")
-                closeSheet(root)
-            }
-            return
-        }
+       
+// Titre : contrôle sans annulation automatique
+val title = sheetTitle(root)
+
+if (title != null &&
+    !norm(title).contains("abonnement sur instagram")
+) {
+    note("Titre non reconnu : $title — aucune annulation automatique")
+    return
+}
+
 
         if (has(root, "déjà pris cette tâche")) {
             note("Tâche déjà prise, ignorée")
