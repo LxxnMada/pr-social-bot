@@ -1854,11 +1854,8 @@ class BotAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
-        running = false
-        onInstagramTask = false
-        handler.removeCallbacksAndMessages(null)
-        handler.post(bubbleTick)
-    }
+    // Ne pas arrêter le bot lors d'une interruption temporaire
+}
 
     override fun onDestroy() {
         running = false
