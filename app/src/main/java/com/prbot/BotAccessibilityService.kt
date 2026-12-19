@@ -1713,9 +1713,15 @@ class BotAccessibilityService : AccessibilityService() {
         val text = n.text?.toString()?.trim().orEmpty()
         val t = norm(text)
         if (text.isNotEmpty() &&
-            '$' !in text && ':' !in text && "places" !in t &&
-            titleRegex.matches(t)
-        ) {
+    '$' !in text &&
+    ':' !in text &&
+    "places" !in t &&
+    "tâche" !in t &&
+    "taches" !in t &&
+    "récompense" !in t &&
+    "recompense" !in t &&
+    titleRegex.matches(t)
+) {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
             out.add(Pair(bounds.top, text))
