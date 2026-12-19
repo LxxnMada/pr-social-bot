@@ -1439,20 +1439,24 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
         private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
-        val handle = expectedHandle ?: return
+             val handle = expectedHandle
+        if (handle == null) {
+            note("DIAG : profil ouvert, mais expectedHandle est vide")
+            return
+        }
+
         val action = findProfileAction(root, handle)
-if (action == null) {
-    val labels = mutableListOf<AccessibilityNodeInfo>()
-    collectExactLabels(root, followStateLabels, labels)
+        if (action == null) {
+            val labels = mutableListOf<AccessibilityNodeInfo>()
+            collectExactLabels(root, followStateLabels, labels)
 
-    val found = labels.mapNotNull {
-        it.text?.toString() ?: it.contentDescription?.toString()
-    }.joinToString(", ")
+            val found = labels.mapNotNull {
+                it.text?.toString() ?: it.contentDescription?.toString()
+            }.joinToString(", ")
 
-    note("Diagnostic Instagram @$handle : bouton introuvable [$found]")
-    return
-}
-
+            note("DIAG : bouton introuvable pour @$handle [$found]")
+            return
+        }
         when {
             matchesLabel(action, requestedLabels) ->
                 stopWithAlert("Demande envoyée à @$handle : abonnement non confirmé")
