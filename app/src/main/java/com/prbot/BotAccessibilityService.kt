@@ -982,7 +982,7 @@ class BotAccessibilityService : AccessibilityService() {
             }
             return
         }
- ============================================================
+        // ============================================================
         // "Trouver des tâches similaires" — fenêtre d'abonnements
         // ============================================================
         if (has(root, "Trouver des tâches similaires")) {
