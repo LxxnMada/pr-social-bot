@@ -548,9 +548,7 @@ class BotAccessibilityService : AccessibilityService() {
      * Renvoie la durée restante en ms, ou 0 si non détecté / non lisible.
      */
     private fun detectHourlyLimitRemaining(root: AccessibilityNodeInfo, now: Long): Long {
-        val hasHeader = has(root, "une pause pour protéger") ||
-            has(root, "limite horaire atteinte") ||
-            has(root, "limite horaire") && has(root, "réessayer")
+    val hasHeader = has(root, "limite horaire atteinte")
         lastHourlyDetected = if (hasHeader) now else 0L
         if (!hasHeader) return 0L
 
