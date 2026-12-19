@@ -450,28 +450,7 @@ tv.setOnTouchListener { _, event ->
     }
 }
 
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (abs(dx) > 12 || abs(dy) > 12) moved = true
-                    if (moved) {
-                        lp.x = startX + dx.toInt()
-                        lp.y = startY + dy.toInt()
-                        manager.updateViewLayout(tv, lp)
-                        syncLogPosition()
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        if (running) stopBot() else startBot()
-                        refreshBubble()
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
+                
 
         try {
             manager.addView(tv, lp)
