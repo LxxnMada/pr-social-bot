@@ -49,6 +49,8 @@ class BotAccessibilityService : AccessibilityService() {
     private var returnAttempts = 0
 
     // Phase post-soumission
+    private var lastSig = 0
+    private var sigSince = 0L
     private var postSubmitActive = false
     private var nextTaskClicked = false
     private var lastNextTaskClick = 0L
@@ -187,7 +189,6 @@ class BotAccessibilityService : AccessibilityService() {
     fun startBot() {
         if (running) return
         manualPaused = false
-        running = true
         BotState.load(this)
         running = true
         cycleCount = 0
@@ -760,6 +761,20 @@ tv.setOnTouchListener { _, event ->
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
+                // Écran figé 45 s hors tâche en cours : on débloque
+        if (!linkClicked && !postSubmitActive && !abandoning) {
+            val sig = pkg.hashCode() * 31 + rowText(root).hashCode()
+            if (sig != lastSig) {
+                lastSig = sig
+                sigSince = now
+            } else if (now - sigSince > 45000L) {
+                sigSince = now
+                note("Écran figé 45 s : fermeture de la fenêtre")
+                if (sheetTitle(root) != null) closeSheet(root)
+                else performGlobalAction(GLOBAL_ACTION_BACK)
+                return
+            }
+        }
 
         // ==== PRIORITÉ : lecture du minuteur de limite horaire avant toute tâche ====
         val limitRemaining = detectHourlyLimitRemaining(root, now)
@@ -785,6 +800,14 @@ tv.setOnTouchListener { _, event ->
             resetPostSubmit()
             abandoning = true
             if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+                // La plateforme confirme l'envoi de la capture : on passe à la suite
+        if (linkClicked && screenshotRequired && pkg == sheetPkg && !postSubmitActive &&
+            (has(root, "Capture d'écran envoyée") || has(root, "En vérification"))
+        ) {
+            note("Envoi confirmé par la plateforme")
+            recordVerification(now)
             return
         }
 
@@ -977,6 +1000,12 @@ tv.setOnTouchListener { _, event ->
         // Sur PR.Social (ou sélecteur)
         if (linkClicked) {
             if (pkg == sheetPkg) {
+                    if (screenshotRequired && !followConfirmed &&
+                    now - linkClickedAt > 15000L && has(root, "Ajouter une capture")
+                ) {
+                    followConfirmed = true
+                    note("Retour sur PR.Social : capture supposée prise")
+                } 
                 if (screenshotRequired) {
                     if (has(root, "Changer")) {
                         submitScreenshotTask(root, now)
