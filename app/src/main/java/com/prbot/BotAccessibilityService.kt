@@ -100,6 +100,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var currentReward = 0.0
     private var verifiedSinceBreak = 0
     private var pausedUntil = 0L
+    private var manualPaused = false
     private var lastProgress = 0L
 
     // ==== NOUVEAU : limite horaire (pause plateforme) ====
@@ -114,7 +115,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
-        private var logView: TextView? = null
+    private var logView: TextView? = null
     private var bubbleLp: WindowManager.LayoutParams? = null
     private var logLp: WindowManager.LayoutParams? = null
     private val logLines = mutableListOf<String>()
@@ -185,6 +186,8 @@ class BotAccessibilityService : AccessibilityService() {
 
     fun startBot() {
         if (running) return
+        manualPaused = false
+        running = true
         BotState.load(this)
         running = true
         cycleCount = 0
@@ -209,6 +212,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     fun stopBot(reason: String = "Arrêté") {
         if (running) note("■ $reason")
+        manualPaused = false
         running = false
         onInstagramTask = false
         pausedUntil = 0L
@@ -376,16 +380,76 @@ class BotAccessibilityService : AccessibilityService() {
         var downY = 0f
         var moved = false
 
-        tv.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = lp.x
-                    startY = lp.y
-                    downX = event.rawX
-                    downY = event.rawY
-                    moved = false
-                    true
+var pendingTap: Runnable? = null
+
+tv.setOnTouchListener { _, event ->
+    when (event.action) {
+        MotionEvent.ACTION_DOWN -> {
+            startX = lp.x
+            startY = lp.y
+            downX = event.rawX
+            downY = event.rawY
+            moved = false
+            true
+        }
+
+        MotionEvent.ACTION_MOVE -> {
+            val dx = event.rawX - downX
+            val dy = event.rawY - downY
+
+            if (abs(dx) > 12 || abs(dy) > 12) moved = true
+
+            if (moved) {
+                lp.x = startX + dx.toInt()
+                lp.y = startY + dy.toInt()
+                manager.updateViewLayout(tv, lp)
+                syncLogPosition()
+            }
+            true
+        }
+
+        MotionEvent.ACTION_UP -> {
+            if (!moved) {
+                if (pendingTap != null) {
+                    handler.removeCallbacks(pendingTap!!)
+                    pendingTap = null
+
+                    stopBot("Arrêté depuis la bulle")
+                } else {
+                    val tap = Runnable {
+                        pendingTap = null
+
+                        if (running) {
+                            manualPaused = !manualPaused
+
+                            BotState.status = if (manualPaused)
+                                "En pause manuelle"
+                            else
+                                "En cours"
+
+                            note(if (manualPaused)
+                                "⏸ Pause manuelle"
+                            else
+                                "▶ Reprise du bot")
+                        } else {
+                            startBot()
+                        }
+
+                        refreshBubble()
+                    }
+
+                    pendingTap = tap
+                    handler.postDelayed(tap, 300L)
                 }
+                refreshBubble()
+            }
+            true
+        }
+
+        else -> false
+    }
+}
+
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
@@ -425,11 +489,16 @@ class BotAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
 
-        tv.visibility = if (running && onInstagramTask && pauseEnd <= now)
-            View.INVISIBLE else View.VISIBLE
+        tv.visibility = if (running && onInstagramTask && pauseEnd <= now && !manualPaused)
+    View.INVISIBLE else View.VISIBLE
             logView?.visibility = tv.visibility
 
         when {
+            running && manualPaused -> {
+    tv.textSize = 22f
+    tv.text = "⏸"
+    bg?.setColor(0xFF1976D2.toInt())
+}
             running && pauseEnd > now -> {
                 val seconds = ((pauseEnd - now + 999) / 1000).toInt().coerceAtLeast(0)
                 tv.textSize = 13f
@@ -680,6 +749,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun tick() {
         val now = System.currentTimeMillis()
+        if (manualPaused) return
 
         // Pause globale active (sécurité interne OU limite horaire plateforme)
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
