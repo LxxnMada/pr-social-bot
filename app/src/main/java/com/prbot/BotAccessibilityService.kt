@@ -559,16 +559,28 @@ class BotAccessibilityService : AccessibilityService() {
             return (hourlyPausedUntil - now).coerceAtLeast(0L)
         }
         lastHourlyParse = now
-
         val texts = mutableListOf<String>()
         collectAllTexts(root, texts)
-        val joined = texts.joinToString(" \n ")
+        val joined = norm(texts.joinToString(" \n "))
 
-        // 1) Minuteurs numériques (00:12:34 ou 12:34)
-        var remaining = parseHms(joined) ?: 0L
+        // Lire uniquement la limite Instagram
+        val instagramIndex = joined.indexOf("instagram")
+        if (instagramIndex < 0) return 0L
 
-        // 2) Formulations textuelles (« dans 12 min », « dans 1 h 05 », « dans 45 s »...)
-        if (remaining <= 0L) remaining = parseHumanDuration(joined)
+        // Ne pas inclure le minuteur de X
+        val xIndex = joined.indexOf("x (twitter)", instagramIndex + 9)
+
+        val instagramText = if (xIndex > instagramIndex) {
+            joined.substring(instagramIndex, xIndex)
+        } else {
+            joined.substring(instagramIndex)
+        }
+
+        var remaining = parseHms(instagramText) ?: 0L
+
+        if (remaining <= 0L) {
+            remaining = parseHumanDuration(instagramText)
+        }
 
         // 3) Si aucune info de temps mais « Réessayer » : petite pause par défaut
         if (remaining <= 0L && has(root, "réessayer")) remaining = 60_000L
