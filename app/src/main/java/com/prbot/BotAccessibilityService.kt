@@ -960,7 +960,9 @@ class BotAccessibilityService : AccessibilityService() {
        
         // Titre : uniquement Abonnement sur Instagram
         val title = sheetTitle(root)
-
+        note("DIAGNOSTIC TITRE : [$title]")
+        note("TITRE NORMALISÉ : [${norm(title)}]")
+  
         if (title != null &&
             !norm(title).contains("abonnement sur instagram")
         ) {
