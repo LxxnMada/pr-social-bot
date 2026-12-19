@@ -958,58 +958,31 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
        
-// Titre : contrôle sans annulation automatique
-val title = sheetTitle(root)
+        // Titre : uniquement Abonnement sur Instagram
+        val title = sheetTitle(root)
 
-if (title != null &&
-    !norm(title).contains("abonnement sur instagram")
-) {
-    note("Titre non reconnu : $title — aucune annulation automatique")
-    return
-}
-
-
-        if (has(root, "déjà pris cette tâche")) {
-            note("Tâche déjà prise, ignorée")
-            rememberHandle(root)
-            closeSheet(root)
-            return
-        }
-
-        if (has(root, "Impossible de commencer")) {
-            if (now - lastRetry > 2500) {
-                lastRetry = now
-                retryCount++
-                if (retryCount > 3) {
-                    note("Échec de démarrage répété, tâche abandonnée")
-                    rememberHandle(root)
-                    retryCount = 0
-                    closeSheet(root)
-                } else {
-                    note("Réessayer (essai $retryCount)")
-                    clickText(root, "Réessayer")
+        if (title != null &&
+            !norm(title).contains("abonnement sur instagram")
+        ) {
+            if (has(root, "Oui, annuler")) {
+                if (now - lastCancel > 1500L) {
+                    lastCancel = now
+                    note("Autre tâche ($title) : confirmation de l'annulation")
+                    clickText(root, "Oui, annuler")
                 }
+            } else if (has(root, "Annuler la tâche")) {
+                if (now - lastCancel > 1500L) {
+                    lastCancel = now
+                    note("Autre tâche ($title) : annulation")
+                    clickText(root, "Annuler la tâche")
+                }
+            } else {
+                note("Autre tâche ($title) : fermeture de la fenêtre")
+                closeSheet(root)
             }
             return
         }
-        retryCount = 0
-
-        if (has(root, "n'est plus active")) {
-            rememberHandle(root)
-            closeSheet(root)
-            return
-        }
-
-        if (!has(root, "Vérifier mon") && !has(root, "Ajouter une capture") &&
-            (has(root, "Copiez le commentaire") ||
-                has(root, "aimez-la") ||
-                has(root, "collez le commentaire"))
-        ) {
-            closeSheet(root)
-            return
-        }
-
-        // ============================================================
+ ============================================================
         // "Trouver des tâches similaires" — fenêtre d'abonnements
         // ============================================================
         if (has(root, "Trouver des tâches similaires")) {
