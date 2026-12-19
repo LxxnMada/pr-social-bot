@@ -1406,37 +1406,43 @@ class BotAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) collectExactLabels(node.getChild(i), labels, out)
     }
 
-    private fun findProfileAction(root: AccessibilityNodeInfo, handle: String): AccessibilityNodeInfo? {
-        val anchors = mutableListOf<AccessibilityNodeInfo>()
-        collectExactLabels(root, setOf(handle, "@$handle"), anchors)
+    private fun findProfileAction(
+    root: AccessibilityNodeInfo,
+    handle: String
+): AccessibilityNodeInfo? {
 
-        for (anchor in anchors) {
-            var parent = anchor.parent
-            for (depth in 0 until 5) {
-                val header = parent ?: break
-                if (header == root) break
+    val anchors = mutableListOf<AccessibilityNodeInfo>()
+    collectExactLabels(root, setOf(handle, "@$handle"), anchors)
 
-                val text = norm(rowText(header))
-                val hasStats = postsPattern.containsMatchIn(text) &&
-                    followersPattern.containsMatchIn(text)
-                val hasSuggestions = listOf(
-                    "suggestions pour vous", "comptes suggérés",
-                    "suggested for you", "suggested accounts", "discover people"
-                ).any { it in text }
+    if (anchors.isEmpty()) return null
 
-                if (hasSuggestions) break
-                if (hasStats) {
-                    val actions = mutableListOf<AccessibilityNodeInfo>()
-                    collectExactLabels(header, followStateLabels, actions)
-                    if (actions.size > 1) break
-                    val action = actions.singleOrNull()
-                    if (action != null) return action
-                }
-                parent = header.parent
+    val actions = mutableListOf<AccessibilityNodeInfo>()
+    collectExactLabels(root, followStateLabels, actions)
+
+    if (actions.isEmpty()) return null
+
+    val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+
+    for (anchor in anchors) {
+        val anchorBounds = Rect()
+        anchor.getBoundsInScreen(anchorBounds)
+
+        for (action in actions) {
+            val actionBounds = Rect()
+            action.getBoundsInScreen(actionBounds)
+
+            if (actionBounds.width() <= 0 || actionBounds.height() <= 0) continue
+
+            val distance = actionBounds.centerY() - anchorBounds.centerY()
+
+            if (distance > 0) {
+                candidates.add(Pair(distance, action))
             }
         }
-        return null
     }
+
+    return candidates.minByOrNull { it.first }?.second
+}
 
         private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
              val handle = expectedHandle
