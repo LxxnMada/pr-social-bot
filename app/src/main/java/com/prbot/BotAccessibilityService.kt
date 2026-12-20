@@ -65,6 +65,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastPostSubmitPendingAt = 0L
 
     private var strayAt = 0L
+    private var strayBacks = 0
 
     private var lastRefresh = 0L
     private var refreshGap = 6000L
@@ -763,7 +764,10 @@ tv.setOnTouchListener { _, event ->
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
-        if (pkg != INSTAGRAM_PACKAGE) strayAt = 0L
+        if (pkg != INSTAGRAM_PACKAGE) {
+            strayAt = 0L
+            strayBacks = 0
+        }
                 // Écran figé 45 s hors tâche en cours : on débloque
         if (!linkClicked && !postSubmitActive && !abandoning) {
             val sig = pkg.hashCode() * 31 + rowText(root).hashCode()
@@ -983,7 +987,7 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-                if (pkg == INSTAGRAM_PACKAGE) {
+                        if (pkg == INSTAGRAM_PACKAGE) {
             if (linkClicked) {
                 if (screenshotRequired) {
                     handleInstagramProfile(root, now)
@@ -999,9 +1003,17 @@ tv.setOnTouchListener { _, event ->
             } else {
                 if (strayAt == 0L) strayAt = now
                 if (now - strayAt > 5000L) {
-                    strayAt = now
-                    note("Instagram ouvert hors tâche : retour")
-                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    if (strayBacks < 3) {
+                        if (now - lastReturnAttempt >= 900L) {
+                            lastReturnAttempt = now
+                            strayBacks++
+                            note("Instagram hors tâche : retour $strayBacks/3")
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        }
+                    } else {
+                        strayAt = now
+                        strayBacks = 0
+                    }
                 }
             }
             return
