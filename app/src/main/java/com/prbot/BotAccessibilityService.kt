@@ -64,6 +64,8 @@ class BotAccessibilityService : AccessibilityService() {
     private var postSubmitArmed = false
     private var lastPostSubmitPendingAt = 0L
 
+    private var strayAt = 0L
+
     private var lastRefresh = 0L
     private var refreshGap = 6000L
     private var lastClose = 0L
@@ -761,6 +763,7 @@ tv.setOnTouchListener { _, event ->
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
+        if (pkg != INSTAGRAM_PACKAGE) strayAt = 0L
                 // Écran figé 45 s hors tâche en cours : on débloque
         if (!linkClicked && !postSubmitActive && !abandoning) {
             val sig = pkg.hashCode() * 31 + rowText(root).hashCode()
@@ -980,11 +983,11 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        if (pkg == INSTAGRAM_PACKAGE) {
+                if (pkg == INSTAGRAM_PACKAGE) {
             if (linkClicked) {
                 if (screenshotRequired) {
                     handleInstagramProfile(root, now)
-                                } else if (followConfirmed) {
+                } else if (followConfirmed) {
                     if (now - followConfirmedAt < 800L) {
                         handleInstagramProfile(root, now)
                     } else {
@@ -992,6 +995,13 @@ tv.setOnTouchListener { _, event ->
                     }
                 } else {
                     handleInstagramProfile(root, now)
+                }
+            } else {
+                if (strayAt == 0L) strayAt = now
+                if (now - strayAt > 5000L) {
+                    strayAt = now
+                    note("Instagram ouvert hors tâche : retour")
+                    performGlobalAction(GLOBAL_ACTION_BACK)
                 }
             }
             return
@@ -1104,7 +1114,8 @@ tv.setOnTouchListener { _, event ->
             val reward = findReward(root)
             val needsShot = has(root, "Ajoutez une capture")
 
-            if (clickNode(linkNode)) {
+            note("Lien @$handle : tentative d'ouverture")
+                if (clickNode(linkNode)) {
                 resetFollowState()
                 resetPostSubmit()
                 resetStartGuard()
