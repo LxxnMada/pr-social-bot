@@ -1137,31 +1137,18 @@ tv.setOnTouchListener { _, event ->
         }
 
         // Bouton « Commencer » avec anti-boucle
-                if (has(root, "Commencer")) {
+            if (has(root, "Commencer")) {
             val startTitle = sheetTitle(root)
-            if (startTitle == null || !norm(startTitle).contains("abonnement sur instagram")) {
-                note("Commencer ignoré : titre non reconnu (${startTitle ?: "aucun"})")
-                return
+            if (startTitle != null && norm(startTitle).contains("abonnement sur instagram")) {
+                handleStartButton(root, now)
+            } else {
+                // J'aime, Commentaire, Partage, autre réseau ou titre illisible : on n'ouvre pas
+                note("Ignoré : ${startTitle ?: "titre illisible"}")
+                rememberHandle(root)
+                closeSheet(root)
             }
-            handleStartButton(root, now)
             return
         }
-
-        if (has(root, "Tâche en cours") && has(root, "Continuer")) {
-            note("Reprise de la tâche en cours")
-            clickText(root, "Continuer")
-            return
-        }
-
-        if (openNextSubscription(root)) {
-            lastProgress = now
-            note("Tâche d'abonnement ouverte")
-            return
-        }
-
-        if (onList(root)) refreshList()
-    }
-
     // ---------- Anti-boucle « Trouver des tâches similaires » ----------
 
     private fun handleSimilarTasksButton(root: AccessibilityNodeInfo, now: Long) {
@@ -1913,7 +1900,24 @@ tv.setOnTouchListener { _, event ->
         for (i in 0 until n.childCount) collectSheetTexts(n.getChild(i), out)
     }
 
-    // Titre = le texte juste au-dessus du @compte de la tâche (lui-même au-dessus de « RÉCOMPENSE »)
+        // Titres connus : une ligne qui commence par l'un de ces mots et contient « sur »
+    private val taskTitleWords = listOf(
+        "abonnement", "j'aime", "jaime", "commentaire", "partage", "partager",
+        "vue", "vues", "regarder", "start", "like", "follow", "comment", "share",
+        "view", "watch", "repost", "enregistrement", "sauvegarde", "story",
+        "rejoindre", "join", "voter", "vote", "installer", "install"
+    )
+
+    private fun looksLikeTitle(raw: String): Boolean {
+        val t = norm(raw)
+        if (t.length < 5 || t.length > 45) return false
+        if ('$' in t || ':' in t || t.startsWith("@")) return false
+        if ("places" in t || "récompense" in t || "tâches" in t) return false
+        if (t in titleNoise) return false
+        return taskTitleWords.any { t.startsWith(it) } && (" sur " in t || t.startsWith("start"))
+    }
+
+    // Titre de la fenêtre : texte du dictionnaire, situé au-dessus de « RÉCOMPENSE »
     private fun sheetTitle(root: AccessibilityNodeInfo): String? {
         return try {
             val anchors = mutableListOf<AccessibilityNodeInfo>()
@@ -1925,26 +1929,9 @@ tv.setOnTouchListener { _, event ->
             val texts = mutableListOf<SheetText>()
             collectSheetTexts(root, texts)
 
-            // 1) le @compte : le @ le plus proche au-dessus de « RÉCOMPENSE »
-            val handle = texts.filter {
-                it.text.startsWith("@") && it.text.length > 1 &&
-                    !it.text.contains(' ') && it.top < ab.top
-            }.maxByOrNull { it.top } ?: return null
-
-            // 2) le titre : le texte le plus proche au-dessus du @compte
-            val d = resources.displayMetrics
-            val k = d.widthPixels / 1080f
-            val maxGap = d.heightPixels * 0.10f
-            texts.filter {
-                val t = norm(it.text)
-                val gap = handle.top - it.top
-                gap > 20f * k && gap <= maxGap &&
-                    !it.text.startsWith("@") &&
-                    t !in titleNoise &&
-                    '$' !in it.text && ':' !in it.text &&
-                    "places" !in t && "tâche" !in t && "récompense" !in t &&
-                    abs(it.left - handle.left) < d.widthPixels * 0.45f
-            }.maxByOrNull { it.top }?.text
+            val maxGap = resources.displayMetrics.heightPixels * 0.18f
+            texts.filter { it.top < ab.top && ab.top - it.top <= maxGap && looksLikeTitle(it.text) }
+                .maxByOrNull { it.top }?.text
         } catch (_: Exception) {
             null
         }
