@@ -1812,6 +1812,28 @@ tv.setOnTouchListener { _, event ->
         BotState.skip(handle.second, this)
     }
 
+        private fun collectCloseCandidates(
+        n: AccessibilityNodeInfo?,
+        anchorTop: Int,
+        out: MutableList<Pair<Int, AccessibilityNodeInfo>>
+    ) {
+        if (n == null) return
+        if (n.isVisibleToUser && n.isClickable && n.text.isNullOrBlank()) {
+            val d = resources.displayMetrics
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val w = r.width()
+            val h = r.height()
+            val minS = (d.widthPixels * 0.06f).toInt()
+            val maxS = (d.widthPixels * 0.16f).toInt()
+            val square = w in minS..maxS && h in minS..maxS && abs(w - h) <= w * 0.3f
+            val right = r.centerX() > d.widthPixels * 0.7f
+            val above = r.bottom <= anchorTop && anchorTop - r.bottom < d.heightPixels * 0.2f
+            if (square && right && above) out.add(Pair(r.top, n))
+        }
+        for (i in 0 until n.childCount) collectCloseCandidates(n.getChild(i), anchorTop, out)
+    }
+
     private fun closeSheet(root: AccessibilityNodeInfo) {
         val now = System.currentTimeMillis()
         if (now - lastClose < 1500) return
@@ -1822,6 +1844,29 @@ tv.setOnTouchListener { _, event ->
         lastClose = now
         val bounds = Rect()
         anchor.getBoundsInScreen(bounds)
+
+        // 1) Le bouton de fermeture trouvé dans l'arbre (indépendant de l'écran)
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        try {
+            collectCloseCandidates(root, bounds.top, candidates)
+        } catch (_: Exception) {}
+        val btn = candidates.maxByOrNull { it.first }?.second
+        if (btn != null) {
+            if (btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                note("Fermeture : bouton trouvé")
+                return
+            }
+            val r = Rect()
+            btn.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0) {
+                note("Fermeture : tap sur le bouton trouvé")
+                tap(r.exactCenterX(), r.exactCenterY())
+                return
+            }
+        }
+
+        // 2) Dernier recours : position calculée (écran de référence 1080 px)
+        note("Fermeture : bouton introuvable, tap par position")
         val width = resources.displayMetrics.widthPixels
         tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
     }
@@ -1850,18 +1895,25 @@ tv.setOnTouchListener { _, event ->
         for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
     }
 
-        private fun collectSheetTexts(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+            private data class SheetText(val top: Int, val left: Int, val text: String)
+
+    private val titleNoise = setOf(
+        "en cours", "en vérification", "en verification",
+        "récompense", "compte", "début", "places restantes"
+    )
+
+    private fun collectSheetTexts(n: AccessibilityNodeInfo?, out: MutableList<SheetText>) {
         if (n == null) return
         val text = n.text?.toString()?.trim().orEmpty()
         if (text.isNotEmpty() && n.isVisibleToUser) {
             val b = Rect()
             n.getBoundsInScreen(b)
-            if (b.width() > 0) out.add(Pair(b.top, text))
+            if (b.width() > 0) out.add(SheetText(b.top, b.left, text))
         }
         for (i in 0 until n.childCount) collectSheetTexts(n.getChild(i), out)
     }
 
-    // Titre de la fenêtre : le texte situé 150 à 250 px (écran 1080) au-dessus de « RÉCOMPENSE »
+    // Titre = le texte juste au-dessus du @compte de la tâche (lui-même au-dessus de « RÉCOMPENSE »)
     private fun sheetTitle(root: AccessibilityNodeInfo): String? {
         return try {
             val anchors = mutableListOf<AccessibilityNodeInfo>()
@@ -1869,18 +1921,34 @@ tv.setOnTouchListener { _, event ->
             val anchor = anchors.firstOrNull() ?: return null
             val ab = Rect()
             anchor.getBoundsInScreen(ab)
-            val k = resources.displayMetrics.widthPixels / 1080f
-            val texts = mutableListOf<Pair<Int, String>>()
+
+            val texts = mutableListOf<SheetText>()
             collectSheetTexts(root, texts)
+
+            // 1) le @compte : le @ le plus proche au-dessus de « RÉCOMPENSE »
+            val handle = texts.filter {
+                it.text.startsWith("@") && it.text.length > 1 &&
+                    !it.text.contains(' ') && it.top < ab.top
+            }.maxByOrNull { it.top } ?: return null
+
+            // 2) le titre : le texte le plus proche au-dessus du @compte
+            val d = resources.displayMetrics
+            val k = d.widthPixels / 1080f
+            val maxGap = d.heightPixels * 0.10f
             texts.filter {
-                val d = ab.top - it.first
-                d >= 150f * k && d <= 250f * k && !it.second.startsWith("@")
-            }.maxByOrNull { it.first }?.second
+                val t = norm(it.text)
+                val gap = handle.top - it.top
+                gap > 20f * k && gap <= maxGap &&
+                    !it.text.startsWith("@") &&
+                    t !in titleNoise &&
+                    '$' !in it.text && ':' !in it.text &&
+                    "places" !in t && "tâche" !in t && "récompense" !in t &&
+                    abs(it.left - handle.left) < d.widthPixels * 0.45f
+            }.maxByOrNull { it.top }?.text
         } catch (_: Exception) {
             null
         }
     }
-
     // ---------- Lecture, clics et gestes ----------
 
     private fun norm(s: String?): String =
