@@ -1143,12 +1143,28 @@ tv.setOnTouchListener { _, event ->
                 handleStartButton(root, now)
             } else {
                 // J'aime, Commentaire, Partage, autre réseau ou titre illisible : on n'ouvre pas
-                note("Ignoré : ${startTitle ?: "titre illisible"}")
+                                note("Ignoré : ${startTitle ?: "titre illisible"}")
                 rememberHandle(root)
                 closeSheet(root)
             }
             return
         }
+
+        if (has(root, "Tâche en cours") && has(root, "Continuer")) {
+            note("Reprise de la tâche en cours")
+            clickText(root, "Continuer")
+            return
+        }
+
+        if (openNextSubscription(root)) {
+            lastProgress = now
+            note("Tâche d'abonnement ouverte")
+            return
+        }
+
+        if (onList(root)) refreshList()
+    }
+
     // ---------- Anti-boucle « Trouver des tâches similaires » ----------
 
     private fun handleSimilarTasksButton(root: AccessibilityNodeInfo, now: Long) {
