@@ -1137,7 +1137,12 @@ tv.setOnTouchListener { _, event ->
         }
 
         // Bouton « Commencer » avec anti-boucle
-        if (has(root, "Commencer")) {
+                if (has(root, "Commencer")) {
+            val startTitle = sheetTitle(root)
+            if (startTitle == null || !norm(startTitle).contains("abonnement sur instagram")) {
+                note("Commencer ignoré : titre non reconnu (${startTitle ?: "aucun"})")
+                return
+            }
             handleStartButton(root, now)
             return
         }
@@ -1845,16 +1850,32 @@ tv.setOnTouchListener { _, event ->
         for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
     }
 
+        private fun collectSheetTexts(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+        if (n == null) return
+        val text = n.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty() && n.isVisibleToUser) {
+            val b = Rect()
+            n.getBoundsInScreen(b)
+            if (b.width() > 0) out.add(Pair(b.top, text))
+        }
+        for (i in 0 until n.childCount) collectSheetTexts(n.getChild(i), out)
+    }
+
+    // Titre de la fenêtre : le texte situé 150 à 250 px (écran 1080) au-dessus de « RÉCOMPENSE »
     private fun sheetTitle(root: AccessibilityNodeInfo): String? {
         return try {
             val anchors = mutableListOf<AccessibilityNodeInfo>()
-            findAll(root, "récompense", anchors)
+            collectExactLabels(root, setOf("récompense"), anchors)
             val anchor = anchors.firstOrNull() ?: return null
-            val bounds = Rect()
-            anchor.getBoundsInScreen(bounds)
-            val titles = mutableListOf<Pair<Int, String>>()
-            collectTitles(root, titles)
-            titles.filter { it.first < bounds.top }.maxByOrNull { it.first }?.second
+            val ab = Rect()
+            anchor.getBoundsInScreen(ab)
+            val k = resources.displayMetrics.widthPixels / 1080f
+            val texts = mutableListOf<Pair<Int, String>>()
+            collectSheetTexts(root, texts)
+            texts.filter {
+                val d = ab.top - it.first
+                d >= 150f * k && d <= 250f * k && !it.second.startsWith("@")
+            }.maxByOrNull { it.first }?.second
         } catch (_: Exception) {
             null
         }
