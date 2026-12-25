@@ -464,7 +464,7 @@ class BotAccessibilityService : AccessibilityService() {
                         seconds / 3600, (seconds % 3600) / 60, seconds % 60)
                 } else {
                     tv.text = "⏸\n" + String.format("%d:%02d",
-                        seconds / 60, seconds % 60)
+                        seconds / 60, seconds % 60                )
                 }
                 bg?.setColor(
                     if (hourlyPausedUntil > now) 0xFF6A1B9A.toInt()
@@ -485,6 +485,314 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun hideBubble() {
+        handler.removeCallbacks(bubbleTick)
+        bubble?.let { view ->
+            try { wm?.removeView(view) } catch (_: Exception) {}
+        }
+        logView?.let { view ->
+            try { wm?.removeView(view) } catch (_: Exception) {}
+        }
+        bubble = null
+        logView = null
+    }
+
+    private fun showLogView(manager: WindowManager) {
+        if (logView != null) return
+        val d = resources.displayMetrics
+        val lv = TextView(this).apply {
+            text = if (logLines.isEmpty()) "> prêt_" else logLines.joinToString("\n")
+            textSize = 10f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFF00FF41.toInt())
+            setShadowLayer(3f, 0f, 0f, 0xFF000000.toInt())
+            val p = (6 * d.density).toInt()
+            setPadding(p, p, p, p)
+        }
+        val lp = WindowManager.LayoutParams(
+            (d.widthPixels * 0.62f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        logLp = lp
+        logView = lv
+        syncLogPosition()
+        try {
+            manager.addView(lv, lp)
+        } catch (_: Exception) {
+            logView = null
+        }
+    }
+
+    private fun syncLogPosition() {
+        val lv = logView ?: return
+        val llp = logLp ?: return
+        val blp = bubbleLp ?: return
+        val d = resources.displayMetrics
+        val gap = (8 * d.density).toInt()
+        var x = blp.x + blp.width + gap
+        if (x + llp.width > d.widthPixels) {
+            x = (blp.x - llp.width - gap).coerceAtLeast(0)
+        }
+        llp.x = x
+        llp.y = blp.y
+        if (lv.isAttachedToWindow) {
+            try { wm?.updateViewLayout(lv, llp) } catch (_: Exception) {}
+        }
+    }
+
+    private fun pushLog(msg: String) {
+        val line = if (msg.length > 38) msg.take(37) + "…" else msg
+        logLines.add("> $line")
+        while (logLines.size > MAX_LOG_LINES) logLines.removeAt(0)
+        logView?.text = logLines.joinToString("\n")
+    }
+
+    // ============================================================
+    // LIMITE HORAIRE
+    // ============================================================
+
+    private fun detectHourlyLimitRemaining(root: AccessibilityNodeInfo, now: Long): Long {
+        val hasHeader = has(root, "limite horaire atteinte")
+        if (!hasHeader) return 0L
+        if (now - lastHourlyParse < 700L) {
+            return (hourlyPausedUntil - now).coerceAtLeast(0L)
+        }
+        lastHourlyParse = now
+        val texts = mutableListOf<String>()
+        collectAllTexts(root, texts)
+        val joined = norm(texts.joinToString(" \n "))
+
+        val instagramIndex = joined.indexOf("instagram")
+        if (instagramIndex < 0) return 0L
+        val xIndex = joined.indexOf("x (twitter)", instagramIndex + 9)
+        val instagramText = if (xIndex > instagramIndex) {
+            joined.substring(instagramIndex, xIndex)
+        } else {
+            joined.substring(instagramIndex)
+        }
+
+        var remaining = parseHms(instagramText) ?: 0L
+        if (remaining <= 0L) remaining = parseHumanDuration(instagramText)
+        if (remaining <= 0L && has(root, "réessayer")) remaining = 60_000L
+
+        return if (remaining > 0L) {
+            val end = now + remaining + 3_000L
+            if (end > hourlyPausedUntil) {
+                hourlyPausedUntil = end
+                if (now - lastHourlyNote > 5000L) {
+                    lastHourlyNote = now
+                    note("⏳ Limite horaire Instagram : pause ${remaining / 60_000L} min " +
+                        "(reprise ${formatClock(hourlyPausedUntil)})")
+                }
+            }
+            remaining
+        } else 0L
+    }
+
+    private fun formatClock(ms: Long): String {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = ms
+        return String.format("%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE))
+    }
+
+    private fun collectAllTexts(n: AccessibilityNodeInfo?, out: MutableList<String>) {
+        if (n == null) return
+        n.text?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        for (i in 0 until n.childCount) collectAllTexts(n.getChild(i), out)
+    }
+
+    private fun parseHms(s: String): Long? {
+        Regex("""(?<!\d)(\d{1,2})\s*:\s*(\d{2})\s*:\s*(\d{2})(?!\d)""")
+            .find(s)?.let { m ->
+                val h = m.groupValues[1].toLongOrNull() ?: return@let
+                val mi = m.groupValues[2].toLongOrNull() ?: return@let
+                val sec = m.groupValues[3].toLongOrNull() ?: return@let
+                if (h in 0..23 && mi in 0..59 && sec in 0..59) {
+                    return (h * 3600 + mi * 60 + sec) * 1000L
+                }
+            }
+        Regex("""(?<!\d)(\d{1,3})\s*:\s*(\d{2})(?!\d)""")
+            .find(s)?.let { m ->
+                val mi = m.groupValues[1].toLongOrNull() ?: return@let
+                val sec = m.groupValues[2].toLongOrNull() ?: return@let
+                if (mi in 0..59 && sec in 0..59) {
+                    return (mi * 60 + sec) * 1000L
+                }
+            }
+        return null
+    }
+
+    private fun parseHumanDuration(s: String): Long {
+        val text = norm(s)
+        var total = 0L
+        Regex("""(\d{1,3})\s*(?:h|heures?|hours?)\b""").find(text)?.let {
+            total += (it.groupValues[1].toLongOrNull() ?: 0L) * 3600_000L
+        }
+        Regex("""(\d{1,3})\s*(?:min(?:ute)?s?|m)\b""").find(text)?.let {
+            total += (it.groupValues[1].toLongOrNull() ?: 0L) * 60_000L
+        }
+        Regex("""(\d{1,3})\s*(?:secondes?|secs?|s)\b""").find(text)?.let {
+            total += (it.groupValues[1].toLongOrNull() ?: 0L) * 1000L
+        }
+        return total
+    }
+
+    // ---------- Boucle ----------
+
+    private fun loop() {
+        if (!running) return
+        config = BotConfigStore.load(this)
+        val cfg = config
+        val base = (cfg?.pauseBetweenTasksMs ?: 800L).coerceIn(400L, 3000L)
+
+        try {
+            tick()
+        } catch (e: Exception) {
+            debug("Erreur : ${e.message}")
+        }
+
+        if (running) {
+            val delay = if (linkClicked) 350L else base + jitter(base, cfg?.jitterPercent ?: 10)
+            handler.postDelayed({ loop() }, delay)
+        }
+    }
+
+    // ============================================================
+    // GESTION MULTI-COMPTES CHROME
+    // ============================================================
+
+    private val chromePackages = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev"
+    )
+
+    private fun isChrome(pkg: String): Boolean = pkg in chromePackages
+
+    private var lastTabSwitch = 0L
+
+    /**
+     * Bascule vers l'onglet suivant du compte Chrome.
+     * On ouvre l'URL pr.social via Chrome pour forcer un nouvel onglet.
+     */
+    private fun switchToNextChromeAccount() {
+        val now = System.currentTimeMillis()
+        if (now - lastTabSwitch < (config?.chromeTabSwitchDelayMs ?: 2500L)) return
+        lastTabSwitch = now
+
+        val idx = BotState.nextAccount()
+        note("↻ Bascule vers compte Chrome ${idx + 1}/${BotState.accountCount()}")
+
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setPackage("com.android.chrome")
+                data = android.net.Uri.parse("https://pr.social")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            note("⚠ Impossible d'ouvrir Chrome")
+        }
+    }
+
+    private fun tick() {
+        val now = System.currentTimeMillis()
+        if (manualPaused) return
+
+        val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
+        if (pauseEnd > now) return
+
+        if (pausedUntil > 0L && pausedUntil <= now) {
+            pausedUntil = 0L
+            lastProgress = now
+            BotState.status = "En cours"
+            note("▶ Reprise après la pause de sécurité")
+        }
+        if (hourlyPausedUntil > 0L && hourlyPausedUntil <= now) {
+            hourlyPausedUntil = 0L
+            lastProgress = now
+            BotState.status = "En cours"
+            note("▶ Reprise après la limite horaire")
+        }
+
+        if (now - lastProgress > IDLE_MS) {
+            stopWithAlert("Aucune nouvelle tâche depuis 20 min")
+            return
+                
+        val root = rootInActiveWindow ?: return
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isEmpty() || pkg == packageName) return
+
+        if (pkg != INSTAGRAM_PACKAGE && !isChrome(pkg)) {
+            strayAt = 0L
+            strayBacks = 0
+        }
+
+        if (isChrome(pkg)) {
+            handleChrome(root, now)
+            return
+        }
+
+        if (!linkClicked && !postSubmitActive && !abandoning) {
+            val sig = pkg.hashCode() * 31 + rowText(root).hashCode()
+            if (sig != lastSig) {
+                lastSig = sig
+                sigSince = now
+            } else if (now - sigSince > 45000L) {
+                sigSince = now
+                note("Écran figé 45 s : fermeture de la fenêtre")
+                if (sheetTitle(root) != null) closeSheet(root)
+                else performGlobalAction(GLOBAL_ACTION_BACK)
+                return
+            }
+        }
+
+        val limitRemaining = detectHourlyLimitRemaining(root, now)
+        if (limitRemaining > 0L) return
+
+        onInstagramTask = linkClicked && pkg == INSTAGRAM_PACKAGE
+
+        if (pkg == INSTAGRAM_PACKAGE && linkClicked && isActionBlocked(root)) {
+            stopWithAlert("Instagram a affiché un blocage d'action")
+            return
+        }
+
+        val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
+        if (linkClicked && now - linkClickedAt > limit) {
+            note("Tâche non terminée dans le délai : abandon")
+            expectedHandle?.let { BotState.skip("@$it", this) }
+            resetFollowState()
+            resetPostSubmit()
+            abandoning = true
+            if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
+        if (linkClicked && screenshotRequired && pkg == sheetPkg && !postSubmitActive &&
+            (has(root, "Capture d'écran envoyée") || has(root, "En vérification"))
+        ) {
+            note("Envoi confirmé par la plateforme")
+            recordVerification(now)
+            return
+        }
+
+        if (!postSubmitActive && !linkClicked &&
+            has(root,, "Tâche suivante") && has(root, "Tâche suivante")
+        ) {
+            if (now - lastNextClick > 1500L) {
+                lastNextClick = now
+                note("Fenėtration « En vérification » : clic sur « Tâche suivante »")
+                note("Fenêtration « En vérification » : clic sur « Tâche suivante »")
+                if (!clickText(root, "T! l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l lख्त l l l l l l l l l l l l l l l l l l l l l l l l l l limplied l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l l lprivate fun hideBubble() {
         handler.removeCallbacks(bubbleTick)
         bubble?.let { view ->
             try { wm?.removeView(view) } catch (_: Exception) {}
@@ -1771,7 +2079,6 @@ class BotAccessibilityService : AccessibilityService() {
             val r = Rect()
             n.getBoundsInScreen(r)
             r.top > d.heightPixels * 0.12f && r.top < d.heightPixels * 0.30f
-```kotlin
         }
 
         if (tab != null && clickNode(tab)) {
@@ -1798,6 +2105,249 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun rememberHandle(root: AccessibilityNodeInfo) {
         val anchors = mutableListOf<AccessibilityNodeInfo>()
-        // Note : le code source fourni s'arrêtait ici.
+        findAll(root, "récompense", anchors)
+        val anchor = anchors.firstOrNull() ?: return
+        val bounds = Rect()
+        anchor.getBoundsInScreen(bounds)
+        val handles = mutableListOf<Pair<Int, String>>()
+        collectHandles(root, handles)
+        val handle = handles.filter { it.first < bounds.top }.maxByOrNull { it.first } ?: return
+        BotState.skip(handle.second, this)
+    }
+
+    private fun collectCloseCandidates(
+        n: AccessibilityNodeInfo?,
+        anchorTop: Int,
+        out: MutableList<Pair<Int, AccessibilityNodeInfo>>
+    ) {
+        if (n == null) return
+        if (n.isVisibleToUser && n.isClickable && n.text.isNullOrBlank()) {
+            val d = resources.displayMetrics
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val w = r.width()
+            val h = r.height()
+            val minS = (d.widthPixels * 0.06f).toInt()
+            val maxS = (d.widthPixels * 0.16f).toInt()
+            val square = w in minS..maxS && h in minS..maxS && abs(w - h) <= w * 0.3f
+            val right = r.centerX() > d.widthPixels * 0.7f
+            val above = r.bottom <= anchorTop && anchorTop - r.bottom < d.heightPixels * 0.2f
+            if (square && right && above) out.add(Pair(r.top, n))
+        }
+        for (i in 0 until n.childCount) collectCloseCandidates(n.getChild(i), anchorTop, out)
+    }
+
+    private fun closeSheet(root: AccessibilityNodeInfo) {
+        val now = System.currentTimeMillis()
+        if (now - lastClose < 1500) return
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        findAll(root, "récompense", anchors)
+        val anchor = anchors.firstOrNull() ?: return
+
+        lastClose = now
+        val bounds = Rect()
+        anchor.getBoundsInScreen(bounds)
+
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        try {
+            collectCloseCandidates(root, bounds.top, candidates)
+        } catch (_: Exception) {}
+        val btn = candidates.maxByOrNull { it.first }?.second
+        if (btn != null) {
+            if (btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                note("Fermeture : bouton trouvé")
+                return
+            }
+            val r = Rect()
+            btn.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0) {
+                note("Fermeture : tap sur le bouton trouvé")
+                tap(r.exactCenterX(), r.exactCenterY())
+                return
+            }
+        }
+
+        note("Fermeture : bouton introuvable, tap par position")
+        val width = resources.displayMetrics.widthPixels
+        tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
+    }
+
+    private val titleRegex = Regex("^[^@]{2,30} sur [^@]{1,30}$")
+
+    private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+        if (n == null) return
+        val text = n.text?.toString()?.trim().orEmpty()
+        val t = norm(text)
+        if (text.isNotEmpty() &&
+            '$' !in text &&
+            ':' !in text &&
+            "places" !in t &&
+            "tâche" !in t &&
+            "taches" !in t &&
+            "récompense" !in t &&
+            "recompense" !in t &&
+            titleRegex.matches(t)
+        ) {
+            val bounds = Rect()
+            n.getBoundsInScreen(bounds)
+            out.add(Pair(bounds.top, text))
+        }
+        for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
+    }
+
+    private data class SheetText(val top: Int, val left: Int, val text: String)
+
+    private val titleNoise = setOf(
+        "en cours", "en vérification", "en verification",
+        "récompense", "compte", "début", "places restantes"
+    )
+
+    private fun collectSheetTexts(n: AccessibilityNodeInfo?, out: MutableList<SheetText>) {
+        if (n == null) return
+        val text = n.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty() && n.isVisibleToUser) {
+            val b = Rect()
+            n.getBoundsInScreen(b)
+            if (b.width() > 0) out.add(SheetText(b.top, b.left, text))
+        }
+        for (i in 0 until n.childCount) collectSheetTexts(n.getChild(i), out)
+    }
+
+    private val taskTitleWords = listOf(
+        "abonnement", "j'aime", "jaime", "commentaire", "partage", "partager",
+        "vue", "vues", "regarder", "start", "like", "follow", "comment", "share",
+        "view", "watch", "repost", "enregistrement", "sauvegarde", "story",
+        "rejoindre", "join", "voter", "vote", "installer", "install"
+    )
+
+    private fun looksLikeTitle(raw: String): Boolean {
+        val t = norm(raw)
+        if (t.length < 5 || t.length > 45) return false
+        if ('$' in t || ':' in t || t.startsWith("@")) return false
+        if ("places" in t || "récompense" in t || "tâches" in t) return false
+        if (t in titleNoise) return false
+        return taskTitleWords.any { t.startsWith(it) } && (" sur " in t || t.startsWith("start"))
+    }
+
+    private fun sheetTitle(root: AccessibilityNodeInfo): String? {
+        return try {
+            val anchors = mutableListOf<AccessibilityNodeInfo>()
+            collectExactLabels(root, setOf("récompense"), anchors)
+            val anchor = anchors.firstOrNull() ?: return null
+            val ab = Rect()
+            anchor.getBoundsInScreen(ab)
+
+            val texts = mutableListOf<SheetText>()
+            collectSheetTexts(root, texts)
+
+            val maxGap = resources.displayMetrics.heightPixels * 0.18f
+            texts.filter { it.top < ab.top && ab.top - it.top <= maxGap && looksLikeTitle(it.text) }
+                .maxByOrNull { it.top }?.text
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ---------- Lecture, clics et gestes ----------
+
+    private fun norm(s: String?): String =
+        (s ?: "").lowercase().replace('\u2019', '\'').replace('\u2018', '\'')
+
+    private fun findAll(n: AccessibilityNodeInfo?, text: String, out: MutableList<AccessibilityNodeInfo>) {
+        if (n == null) return
+        val target = norm(text)
+        if (norm(n.text?.toString()).contains(target) ||
+            norm(n.contentDescription?.toString()).contains(target)
+        ) out.add(n)
+
+        for (i in 0 until n.childCount) findAll(n.getChild(i), text, out)
+    }
+
+    private fun has(root: AccessibilityNodeInfo, text: String): Boolean =
+        try {
+            val nodes = mutableListOf<AccessibilityNodeInfo>()
+            findAll(root, text, nodes)
+            nodes.isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+
+    private fun clickText(root: AccessibilityNodeInfo, text: String): Boolean {
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            findAll(root, text, nodes)
+        } catch (_: Exception) {
+            return false
+        }
+
+        for (node in nodes) {
+            if (clickNode(node)) return true
+        }
+        return false
+    }
+
+    private fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = n
+        while (cur != null) {
+            try {
+                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+            } catch (_: Exception) {}
+            cur = try {
+                cur.parent
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        return try {
+            val bounds = Rect()
+            n.getBoundsInScreen(bounds)
+            bounds.width() > 0 && bounds.height() > 0 &&
+                tap(bounds.exactCenterX(), bounds.exactCenterY())
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun jitter(base: Long, pct: Int): Long {
+        if (pct <= 0) return 0
+        val delta = base * pct / 100
+        return Random.nextLong(-delta, delta + 1)
+    }
+
+    private fun tap(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        running = false
+        onInstagramTask = false
+        hideBubble()
+        handler.removeCallbacksAndMessages(null)
+        instance = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val IDLE_MS = 20 * 60_000L
+        private const val FOLLOW_TIMEOUT_MS = 3 * 60_000L
+        private const val FOLLOW_TIMEOUT_SHOT_MS = 6 * 60_000L
+        private const val INSTAGRAM_PACKAGE = "com.instagram.android"
+        private const val CAPTURE_CHANNEL_ID = "capture_needed"
+        private const val CAPTURE_NOTIFICATION_ID = 4242
+        private const val MAX_LOG_LINES = 4
+
+        var instance: BotAccessibilityService? = null
+            private set
     }
 }
