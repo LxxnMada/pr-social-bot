@@ -1,4 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">GHOSTOB</string>
-    <string name="service_desc">Bot Pr Sociale by Nelio</string>
+    <string name="app_name">PR Bot</string>
+    <string name="accessibility_desc">Bot PR.Social multi-comptes (3 comptes Chrome + Instagram)</string>
 </resources>
