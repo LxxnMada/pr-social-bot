@@ -30,12 +30,16 @@ object BotState {
         skips.add(handle.lowercase().trimStart('@'))
     }
 
-    fun isSkipped(text: String): Boolean {
+    // --- CORRECTION : Fonctions renommées pour éviter "Conflicting overloads" ---
+    
+    fun isSkippedText(text: String): Boolean {
         val t = text.lowercase()
         return skips.any { t.contains(it) }
     }
 
-    fun isSkipped(handle: String): Boolean = skips.contains(handle.lowercase().trimStart('@'))
+    fun isSkippedHandle(handle: String): Boolean = skips.contains(handle.lowercase().trimStart('@'))
+    
+    // --------------------------------------------------------------------------
 
     fun clearSkips() { skips.clear() }
 
