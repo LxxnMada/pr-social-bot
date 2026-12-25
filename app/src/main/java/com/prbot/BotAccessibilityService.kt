@@ -7,7 +7,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -35,7 +34,6 @@ class BotAccessibilityService : AccessibilityService() {
     private var cycleCount = 0
     private var config: BotConfig? = null
 
-    // Tâche en cours
     private var linkClicked = false
     private var linkClickedAt = 0L
     private var sheetPkg = ""
@@ -48,7 +46,6 @@ class BotAccessibilityService : AccessibilityService() {
     private var lastReturnAttempt = 0L
     private var returnAttempts = 0
 
-    // Phase post-soumission
     private var lastSig = 0
     private var sigSince = 0L
     private var postSubmitActive = false
@@ -89,18 +86,15 @@ class BotAccessibilityService : AccessibilityService() {
     private var nextTries = 0
     private var lastNextClick = 0L
 
-    // Anti-boucle sur ouverture de tâche
     private var lastStartClick = 0L
     private var startClickTries = 0
     private var sameSheetOpenCount = 0
     private var lastSheetOpenAt = 0L
     private var lastStartSheetIdentity: String = ""
 
-    // Anti-boucle "Trouver des tâches similaires"
     private var lastSimilarClick = 0L
     private var similarClickTries = 0
     private var lastSimilarAt = 0L
-    private var lastSimilarReset = 0L
 
     private var currentReward = 0.0
     private var verifiedSinceBreak = 0
@@ -108,11 +102,9 @@ class BotAccessibilityService : AccessibilityService() {
     private var manualPaused = false
     private var lastProgress = 0L
 
-    // ==== NOUVEAU : limite horaire (pause plateforme) ====
-    private var hourlyPausedUntil = 0L          // Fin de la pause imposée par PR.Social
-    private var lastHourlyParse = 0L            // Anti-spam de parsing
-    private var lastHourlyNote = 0L             // Anti-spam log
-    private var lastHourlyDetected: Long = 0L   // Dernière détection de la bannière
+    private var hourlyPausedUntil = 0L
+    private var lastHourlyParse = 0L
+    private var lastHourlyNote = 0L
 
     private var lastNote = ""
     private var lastNoteAt = 0L
@@ -124,6 +116,7 @@ class BotAccessibilityService : AccessibilityService() {
     private var bubbleLp: WindowManager.LayoutParams? = null
     private var logLp: WindowManager.LayoutParams? = null
     private val logLines = mutableListOf<String>()
+
     private val bubbleTick = object : Runnable {
         override fun run() {
             refreshBubble()
@@ -229,12 +222,9 @@ class BotAccessibilityService : AccessibilityService() {
 
     val isRunning: Boolean get() = running
 
-    /** Pause active = pause de sécurité (interne) OU pause horaire (plateforme). */
-    val pausedUntilMs: Long get() = maxOf(pausedUntil, hourlyPausedUntil)
-
     // ---------- Journal et alertes ----------
 
-        private fun note(msg: String) {
+    private fun note(msg: String) {
         val now = System.currentTimeMillis()
         if (msg == lastNote && now - lastNoteAt < 3000) return
         lastNote = msg
@@ -270,7 +260,7 @@ class BotAccessibilityService : AccessibilityService() {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
-    // ---------- Notification « capture requise » ----------
+    // ---------- Notification capture ----------
 
     private fun notifyCaptureNeeded(handle: String) {
         try {
@@ -345,6 +335,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     // ---------- Bulle flottante ----------
+
     private fun showBubble() {
         if (bubble != null) return
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -383,78 +374,61 @@ class BotAccessibilityService : AccessibilityService() {
         var downX = 0f
         var downY = 0f
         var moved = false
+        var pendingTap: Runnable? = null
 
-var pendingTap: Runnable? = null
+        tv.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = lp.x
+                    startY = lp.y
+                    downX = event.rawX
+                    downY = event.rawY
+                    moved = false
+                    true
+                }
 
-tv.setOnTouchListener { _, event ->
-    when (event.action) {
-        MotionEvent.ACTION_DOWN -> {
-            startX = lp.x
-            startY = lp.y
-            downX = event.rawX
-            downY = event.rawY
-            moved = false
-            true
-        }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (abs(dx) > 12 || abs(dy) > 12) moved = true
+                    if (moved) {
+                        lp.x = startX + dx.toInt()
+                        lp.y = startY + dy.toInt()
+                        manager.updateViewLayout(tv, lp)
+                        syncLogPosition()
+                    }
+                    true
+                }
 
-        MotionEvent.ACTION_MOVE -> {
-            val dx = event.rawX - downX
-            val dy = event.rawY - downY
-
-            if (abs(dx) > 12 || abs(dy) > 12) moved = true
-
-            if (moved) {
-                lp.x = startX + dx.toInt()
-                lp.y = startY + dy.toInt()
-                manager.updateViewLayout(tv, lp)
-                syncLogPosition()
-            }
-            true
-        }
-
-        MotionEvent.ACTION_UP -> {
-            if (!moved) {
-                if (pendingTap != null) {
-                    handler.removeCallbacks(pendingTap!!)
-                    pendingTap = null
-
-                    stopBot("Arrêté depuis la bulle")
-                } else {
-                    val tap = Runnable {
-                        pendingTap = null
-
-                        if (running) {
-                            manualPaused = !manualPaused
-
-                            BotState.status = if (manualPaused)
-                                "En pause manuelle"
-                            else
-                                "En cours"
-
-                            note(if (manualPaused)
-                                "⏸ Pause manuelle"
-                            else
-                                "▶ Reprise du bot")
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        if (pendingTap != null) {
+                            handler.removeCallbacks(pendingTap!!)
+                            pendingTap = null
+                            stopBot("Arrêté depuis la bulle")
                         } else {
-                            startBot()
+                            val tap = Runnable {
+                                pendingTap = null
+                                if (running) {
+                                    manualPaused = !manualPaused
+                                    BotState.status = if (manualPaused) "En pause manuelle" else "En cours"
+                                    note(if (manualPaused) "⏸ Pause manuelle" else "▶ Reprise du bot")
+                                } else {
+                                    startBot()
+                                }
+                                refreshBubble()
+                            }
+                            pendingTap = tap
+                            handler.postDelayed(tap, 300L)
                         }
-
                         refreshBubble()
                     }
-
-                    pendingTap = tap
-                    handler.postDelayed(tap, 300L)
+                    true
                 }
-                refreshBubble()
+
+                else -> false
             }
-            true
         }
-
-        else -> false
-    }
-}
-
-                
 
         try {
             manager.addView(tv, lp)
@@ -473,15 +447,15 @@ tv.setOnTouchListener { _, event ->
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
 
         tv.visibility = if (running && onInstagramTask && pauseEnd <= now && !manualPaused)
-    View.INVISIBLE else View.VISIBLE
-            logView?.visibility = tv.visibility
+            View.INVISIBLE else View.VISIBLE
+        logView?.visibility = tv.visibility
 
         when {
             running && manualPaused -> {
-    tv.textSize = 22f
-    tv.text = "⏸"
-    bg?.setColor(0xFF1976D2.toInt())
-}
+                tv.textSize = 22f
+                tv.text = "⏸"
+                bg?.setColor(0xFF1976D2.toInt())
+            }
             running && pauseEnd > now -> {
                 val seconds = ((pauseEnd - now + 999) / 1000).toInt().coerceAtLeast(0)
                 tv.textSize = 13f
@@ -492,7 +466,6 @@ tv.setOnTouchListener { _, event ->
                     tv.text = "⏸\n" + String.format("%d:%02d",
                         seconds / 60, seconds % 60)
                 }
-                // Bleu = pause ; violet si c'est une pause horaire imposée par PR.Social
                 bg?.setColor(
                     if (hourlyPausedUntil > now) 0xFF6A1B9A.toInt()
                     else 0xFF1976D2.toInt()
@@ -510,23 +483,20 @@ tv.setOnTouchListener { _, event ->
             }
         }
     }
+
     private fun hideBubble() {
         handler.removeCallbacks(bubbleTick)
         bubble?.let { view ->
-            try {
-                wm?.removeView(view)
-            } catch (_: Exception) {}
+            try { wm?.removeView(view) } catch (_: Exception) {}
         }
         logView?.let { view ->
-            try {
-                wm?.removeView(view)
-            } catch (_: Exception) {}
+            try { wm?.removeView(view) } catch (_: Exception) {}
         }
         bubble = null
         logView = null
     }
 
-            private fun showLogView(manager: WindowManager) {
+    private fun showLogView(manager: WindowManager) {
         if (logView != null) return
         val d = resources.displayMetrics
         val lv = TextView(this).apply {
@@ -565,18 +535,14 @@ tv.setOnTouchListener { _, event ->
         val blp = bubbleLp ?: return
         val d = resources.displayMetrics
         val gap = (8 * d.density).toInt()
-
         var x = blp.x + blp.width + gap
         if (x + llp.width > d.widthPixels) {
             x = (blp.x - llp.width - gap).coerceAtLeast(0)
         }
         llp.x = x
         llp.y = blp.y
-
         if (lv.isAttachedToWindow) {
-            try {
-                wm?.updateViewLayout(lv, llp)
-            } catch (_: Exception) {}
+            try { wm?.updateViewLayout(lv, llp) } catch (_: Exception) {}
         }
     }
 
@@ -588,23 +554,12 @@ tv.setOnTouchListener { _, event ->
     }
 
     // ============================================================
-    // LIMITE HORAIRE — détection + lecture du minuteur
+    // LIMITE HORAIRE
     // ============================================================
 
-    /**
-     * Détecte la bannière de pause plateforme :
-     *   « Une pause pour protéger vos comptes »
-     *   « Abonnements Instagram »
-     *   « Limite horaire atteinte : 50 »
-     * et extrait le minuteur d'attente (« Réessayez dans 12 min », « 00:12:34 »…).
-     * Renvoie la durée restante en ms, ou 0 si non détecté / non lisible.
-     */
     private fun detectHourlyLimitRemaining(root: AccessibilityNodeInfo, now: Long): Long {
-    val hasHeader = has(root, "limite horaire atteinte")
-        lastHourlyDetected = if (hasHeader) now else 0L
+        val hasHeader = has(root, "limite horaire atteinte")
         if (!hasHeader) return 0L
-
-        // Anti-spam : on ne reparse pas à chaque tick
         if (now - lastHourlyParse < 700L) {
             return (hourlyPausedUntil - now).coerceAtLeast(0L)
         }
@@ -613,13 +568,9 @@ tv.setOnTouchListener { _, event ->
         collectAllTexts(root, texts)
         val joined = norm(texts.joinToString(" \n "))
 
-        // Lire uniquement la limite Instagram
         val instagramIndex = joined.indexOf("instagram")
         if (instagramIndex < 0) return 0L
-
-        // Ne pas inclure le minuteur de X
         val xIndex = joined.indexOf("x (twitter)", instagramIndex + 9)
-
         val instagramText = if (xIndex > instagramIndex) {
             joined.substring(instagramIndex, xIndex)
         } else {
@@ -627,20 +578,13 @@ tv.setOnTouchListener { _, event ->
         }
 
         var remaining = parseHms(instagramText) ?: 0L
-
-        if (remaining <= 0L) {
-            remaining = parseHumanDuration(instagramText)
-        }
-
-        // 3) Si aucune info de temps mais « Réessayer » : petite pause par défaut
+        if (remaining <= 0L) remaining = parseHumanDuration(instagramText)
         if (remaining <= 0L && has(root, "réessayer")) remaining = 60_000L
 
         return if (remaining > 0L) {
-            // On ajoute une marge de sécurité de 3 s
             val end = now + remaining + 3_000L
             if (end > hourlyPausedUntil) {
                 hourlyPausedUntil = end
-                val mins = ((remaining + 500) / 60_000L)
                 if (now - lastHourlyNote > 5000L) {
                     lastHourlyNote = now
                     note("⏳ Limite horaire Instagram : pause ${remaining / 60_000L} min " +
@@ -666,9 +610,7 @@ tv.setOnTouchListener { _, event ->
         for (i in 0 until n.childCount) collectAllTexts(n.getChild(i), out)
     }
 
-    /** Extrait une durée depuis « HH:MM:SS » ou « MM:SS ». */
     private fun parseHms(s: String): Long? {
-        // HH:MM:SS
         Regex("""(?<!\d)(\d{1,2})\s*:\s*(\d{2})\s*:\s*(\d{2})(?!\d)""")
             .find(s)?.let { m ->
                 val h = m.groupValues[1].toLongOrNull() ?: return@let
@@ -678,7 +620,6 @@ tv.setOnTouchListener { _, event ->
                     return (h * 3600 + mi * 60 + sec) * 1000L
                 }
             }
-        // MM:SS
         Regex("""(?<!\d)(\d{1,3})\s*:\s*(\d{2})(?!\d)""")
             .find(s)?.let { m ->
                 val mi = m.groupValues[1].toLongOrNull() ?: return@let
@@ -690,27 +631,22 @@ tv.setOnTouchListener { _, event ->
         return null
     }
 
-    /** Extrait une durée depuis des formulations humaines. */
     private fun parseHumanDuration(s: String): Long {
         val text = norm(s)
         var total = 0L
-
-        // heur(e)(s) / hours
         Regex("""(\d{1,3})\s*(?:h|heures?|hours?)\b""").find(text)?.let {
             total += (it.groupValues[1].toLongOrNull() ?: 0L) * 3600_000L
         }
-        // minutes
         Regex("""(\d{1,3})\s*(?:min(?:ute)?s?|m)\b""").find(text)?.let {
             total += (it.groupValues[1].toLongOrNull() ?: 0L) * 60_000L
         }
-        // secondes
         Regex("""(\d{1,3})\s*(?:secondes?|secs?|s)\b""").find(text)?.let {
             total += (it.groupValues[1].toLongOrNull() ?: 0L) * 1000L
         }
         return total
     }
 
-    // ---------- Boucle principale ----------
+    // ---------- Boucle ----------
 
     private fun loop() {
         if (!running) return
@@ -730,25 +666,57 @@ tv.setOnTouchListener { _, event ->
         }
     }
 
+    // ============================================================
+    // GESTION MULTI-COMPTES CHROME
+    // ============================================================
+
+    private val chromePackages = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev"
+    )
+
+    private fun isChrome(pkg: String): Boolean = pkg in chromePackages
+
+    private var lastTabSwitch = 0L
+
+    /**
+     * Bascule vers l'onglet suivant du compte Chrome.
+     * On ouvre l'URL pr.social via Chrome pour forcer un nouvel onglet.
+     */
+    private fun switchToNextChromeAccount() {
+        val now = System.currentTimeMillis()
+        if (now - lastTabSwitch < (config?.chromeTabSwitchDelayMs ?: 2500L)) return
+        lastTabSwitch = now
+
+        val idx = BotState.nextAccount()
+        note("↻ Bascule vers compte Chrome ${idx + 1}/${BotState.accountCount()}")
+
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setPackage("com.android.chrome")
+                data = android.net.Uri.parse("https://pr.social")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            note("⚠ Impossible d'ouvrir Chrome")
+        }
+    }
+
     private fun tick() {
         val now = System.currentTimeMillis()
         if (manualPaused) return
 
-        // Pause globale active (sécurité interne OU limite horaire plateforme)
         val pauseEnd = maxOf(pausedUntil, hourlyPausedUntil)
-        if (pauseEnd > now) {
-            // La bulle tourne déjà, rien d'autre à faire
-            return
-        }
+        if (pauseEnd > now) return
 
-        // Fin de la pause de sécurité
         if (pausedUntil > 0L && pausedUntil <= now) {
             pausedUntil = 0L
             lastProgress = now
             BotState.status = "En cours"
             note("▶ Reprise après la pause de sécurité")
         }
-        // Fin de la limite horaire plateforme
         if (hourlyPausedUntil > 0L && hourlyPausedUntil <= now) {
             hourlyPausedUntil = 0L
             lastProgress = now
@@ -764,11 +732,17 @@ tv.setOnTouchListener { _, event ->
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
-        if (pkg != INSTAGRAM_PACKAGE) {
+
+        if (pkg != INSTAGRAM_PACKAGE && !isChrome(pkg)) {
             strayAt = 0L
             strayBacks = 0
         }
-                // Écran figé 45 s hors tâche en cours : on débloque
+
+        if (isChrome(pkg)) {
+            handleChrome(root, now)
+            return
+        }
+
         if (!linkClicked && !postSubmitActive && !abandoning) {
             val sig = pkg.hashCode() * 31 + rowText(root).hashCode()
             if (sig != lastSig) {
@@ -783,13 +757,8 @@ tv.setOnTouchListener { _, event ->
             }
         }
 
-        // ==== PRIORITÉ : lecture du minuteur de limite horaire avant toute tâche ====
         val limitRemaining = detectHourlyLimitRemaining(root, now)
-        if (limitRemaining > 0L) {
-            // On bloque les clics de tâche tant que la pause est active
-            return
-        }
-        // (sinon, la bannière a disparu → on continue normalement)
+        if (limitRemaining > 0L) return
 
         onInstagramTask = linkClicked && pkg == INSTAGRAM_PACKAGE
 
@@ -798,7 +767,6 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-                // Délai de secours
         val limit = if (screenshotRequired) FOLLOW_TIMEOUT_SHOT_MS else FOLLOW_TIMEOUT_MS
         if (linkClicked && now - linkClickedAt > limit) {
             note("Tâche non terminée dans le délai : abandon")
@@ -809,7 +777,7 @@ tv.setOnTouchListener { _, event ->
             if (pkg == INSTAGRAM_PACKAGE) performGlobalAction(GLOBAL_ACTION_BACK)
             return
         }
-                // La plateforme confirme l'envoi de la capture : on passe à la suite
+
         if (linkClicked && screenshotRequired && pkg == sheetPkg && !postSubmitActive &&
             (has(root, "Capture d'écran envoyée") || has(root, "En vérification"))
         ) {
@@ -818,7 +786,6 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        // Fenêtre « En vérification » restée ouverte : on clique sur « Tâche suivante »
         if (!postSubmitActive && !linkClicked &&
             has(root, "En vérification") && has(root, "Tâche suivante")
         ) {
@@ -830,7 +797,6 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        // « Un peu trop vite » : on revérifie le suivi sur Instagram AVANT de revérifier
         if (linkClicked && !screenshotRequired && sheetPkg.isNotEmpty() && pkg == sheetPkg &&
             (has(root, "Un peu trop vite") || has(root, "Revérifier"))
         ) {
@@ -838,7 +804,7 @@ tv.setOnTouchListener { _, event ->
                 recheckReopened = true
                 recheckTries++
                 if (recheckTries > 3) {
-                    stopWithAlert("Vérification refusée plusieurs fois : abonnement non pris en compte")
+                    stopWithAlert("Vérification refusée plusieurs fois")
                     return
                 }
                 followConfirmed = false
@@ -849,7 +815,7 @@ tv.setOnTouchListener { _, event ->
                 lastReturnAttempt = 0L
                 recheckAt = 0L
                 resetPostSubmit()
-                note("Trop vite : on rouvre le profil pour revérifier le suivi")
+                note("Trop vite : on rouvre le profil")
             }
 
             if (!followConfirmed) {
@@ -880,11 +846,9 @@ tv.setOnTouchListener { _, event ->
                 lastPostSubmitPendingAt = now
             }
             return
-        } 
+        }
 
-        // ============================================================
         // PHASE POST-SOUMISSION
-        // ============================================================
         if (postSubmitActive) {
             val pendingToast = has(root, "envoyé pour vérification")
 
@@ -916,7 +880,6 @@ tv.setOnTouchListener { _, event ->
                 return
             }
 
-            // TÂCHE SANS CAPTURE
             if (!screenshotRequired) {
                 resetPostSubmit()
                 resetFollowState()
@@ -925,7 +888,6 @@ tv.setOnTouchListener { _, event ->
                 return
             }
 
-                        // TÂCHE AVEC CAPTURE : 3 BACK depuis la liste
             if (pkg == sheetPkg) {
                 if (has(root, "Tâche suivante") && !has(root, "envoyé pour vérification") &&
                     now - lastNextTaskClick > 4000L
@@ -949,7 +911,6 @@ tv.setOnTouchListener { _, event ->
                         postSubmitBackTries = 0
                         note("Envoi des 3 retours (après capture)")
                     } else {
-                        // Une nouvelle tâche s'est ouverte : on sort de la phase post-envoi
                         if (sheetStillOpen && now - lastNextTaskClick > 4000L &&
                             !has(root, "En vérification") && !has(root, "Tâche suivante")
                         ) {
@@ -979,15 +940,12 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        // ============================================================
-        // Bouton « Envoyer pour vérification » présent
-        // ============================================================
         if (linkClicked && pkg == sheetPkg && has(root, "Envoyer pour vérification")) {
             if (followConfirmed) submitScreenshotTask(root, now)
             return
         }
 
-                        if (pkg == INSTAGRAM_PACKAGE) {
+        if (pkg == INSTAGRAM_PACKAGE) {
             if (linkClicked) {
                 if (screenshotRequired) {
                     handleInstagramProfile(root, now)
@@ -1019,15 +977,14 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        // Sur PR.Social (ou sélecteur)
         if (linkClicked) {
             if (pkg == sheetPkg) {
-                    if (screenshotRequired && !followConfirmed &&
+                if (screenshotRequired && !followConfirmed &&
                     now - linkClickedAt > 15000L && has(root, "Ajouter une capture")
                 ) {
                     followConfirmed = true
                     note("Retour sur PR.Social : capture supposée prise")
-                } 
+                }
                 if (screenshotRequired) {
                     if (has(root, "Changer")) {
                         submitScreenshotTask(root, now)
@@ -1067,12 +1024,8 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-       
-        // Titre : uniquement Abonnement sur Instagram
         val title = sheetTitle(root)
-        if (title != null &&
-            !norm(title).contains("abonnement sur instagram")
-        ) {
+        if (title != null && !norm(title).contains("abonnement sur instagram")) {
             if (has(root, "Oui, annuler")) {
                 if (now - lastCancel > 1500L) {
                     lastCancel = now
@@ -1091,9 +1044,7 @@ tv.setOnTouchListener { _, event ->
             }
             return
         }
-        // ============================================================
-        // "Trouver des tâches similaires" — fenêtre d'abonnements
-        // ============================================================
+
         if (has(root, "Trouver des tâches similaires")) {
             handleSimilarTasksButton(root, now)
             return
@@ -1111,7 +1062,6 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        // Feuille « En cours » : ouverture du lien du profil
         if (has(root, "instagram.com") &&
             (has(root, "Vérifier mon") || has(root, "Ajouter une capture") ||
                 has(root, "Ajoutez une capture"))
@@ -1127,7 +1077,7 @@ tv.setOnTouchListener { _, event ->
             val needsShot = has(root, "Ajoutez une capture")
 
             note("Lien @$handle : tentative d'ouverture")
-                if (clickNode(linkNode)) {
+            if (clickNode(linkNode)) {
                 resetFollowState()
                 resetPostSubmit()
                 resetStartGuard()
@@ -1148,14 +1098,12 @@ tv.setOnTouchListener { _, event ->
             return
         }
 
-        // Bouton « Commencer » avec anti-boucle
-            if (has(root, "Commencer")) {
+        if (has(root, "Commencer")) {
             val startTitle = sheetTitle(root)
             if (startTitle != null && norm(startTitle).contains("abonnement sur instagram")) {
                 handleStartButton(root, now)
             } else {
-                // J'aime, Commentaire, Partage, autre réseau ou titre illisible : on n'ouvre pas
-                                note("Ignoré : ${startTitle ?: "titre illisible"}")
+                note("Ignoré : ${startTitle ?: "titre illisible"}")
                 rememberHandle(root)
                 closeSheet(root)
             }
@@ -1177,7 +1125,53 @@ tv.setOnTouchListener { _, event ->
         if (onList(root)) refreshList()
     }
 
-    // ---------- Anti-boucle « Trouver des tâches similaires » ----------
+    // ============================================================
+    // GESTION CHROME (multi-comptes)
+    // ============================================================
+
+    private var chromeLastRefresh = 0L
+
+    private fun handleChrome(root: AccessibilityNodeInfo, now: Long) {
+        // Si Chrome est ouvert sur une page "pr.social" → on rafraîchit pour voir les tâches
+        // puis on bascule entre comptes après un certain temps.
+        if (now - chromeLastRefresh < 3000L) return
+        chromeLastRefresh = now
+
+        val isPrSocial = has(root, "pr.social") || has(root, "Récompense") || has(root, "récompense")
+
+        if (isPrSocial) {
+            if (has(root, "Tâche en cours") && has(root, "Continuer")) {
+                note("Chrome : reprise tâche en cours")
+                clickText(root, "Continuer")
+                return
+            }
+            if (openNextSubscription(root)) {
+                note("Chrome : tâche ouverte")
+                return
+            }
+            if (onList(root)) {
+                // Rafraîchir comme sur l'appli
+                refreshList()
+                // Toutes les N refresh, on bascule de compte Chrome
+                if (BotState.verified > 0 && BotState.verified % 5 == 0) {
+                    switchToNextChromeAccount()
+                }
+            }
+        } else {
+            // Chrome pas encore sur pr.social : on ouvre l'URL
+            note("Chrome : ouverture pr.social")
+            try {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setPackage("com.android.chrome")
+                    data = android.net.Uri.parse("https://pr.social")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            } catch (_: Exception) {}
+        }
+    }
+
+    // ---------- Anti-boucle « Tâches similaires » ----------
 
     private fun handleSimilarTasksButton(root: AccessibilityNodeInfo, now: Long) {
         if (now - lastSimilarAt > 6000L) {
@@ -1185,20 +1179,19 @@ tv.setOnTouchListener { _, event ->
             lastSimilarClick = 0L
         }
         lastSimilarAt = now
-
         if (now - lastSimilarClick < 1500L) return
         lastSimilarClick = now
         similarClickTries++
 
         if (similarClickTries > 5) {
-            note("« Tâches similaires » inopérant : fermeture de la fenêtre")
+            note("« Tâches similaires » inopérant : fermeture")
             rememberHandle(root)
             closeSheet(root)
             resetSimilarGuard()
             return
         }
 
-        note("Clic sur « Trouver des tâches similaires » (essai $similarClickTries)")
+        note("Clic sur « Tâches similaires » (essai $similarClickTries)")
         when {
             similarClickTries % 3 == 1 -> clickText(root, "Trouver des tâches similaires")
             similarClickTries % 3 == 2 -> tapText(root, "Trouver des tâches similaires")
@@ -1217,7 +1210,7 @@ tv.setOnTouchListener { _, event ->
         }
     }
 
-    // ---------- Anti-boucle sur « Commencer » ----------
+    // ---------- Anti-boucle « Commencer » ----------
 
     private fun sheetIdentity(root: AccessibilityNodeInfo): String {
         val title = sheetTitle(root) ?: ""
@@ -1226,7 +1219,6 @@ tv.setOnTouchListener { _, event ->
     }
 
     private fun handleStartButton(root: AccessibilityNodeInfo, now: Long) {
-                // Minuteur « Commencer dans X s » : on attend sans cliquer ni compter d'essai
         if (has(root, "Commencer dans")) {
             lastSheetOpenAt = now
             note("Attente du minuteur « Commencer »")
@@ -1269,8 +1261,7 @@ tv.setOnTouchListener { _, event ->
                 note("Anti-boucle : tap ciblé sur Commencer")
                 tap(r.exactCenterX(), r.exactCenterY())
                 return
-            }
-        }
+                    }
 
         if (sameSheetOpenCount >= 3 || startClickTries >= 6) {
             note("Commencer inopérant : fermeture de la sheet pour retenter")
@@ -1508,9 +1499,6 @@ tv.setOnTouchListener { _, event ->
     private val followLabels = setOf("suivre", "follow")
     private val followStateLabels = followLabels + followedLabels + requestedLabels
 
-    private val postsPattern = Regex("""\b(?:publications?|posts?)\b""")
-    private val followersPattern = Regex("""\b(?:abonnés|abonnées|followers)\b""")
-
     private fun matchesLabel(node: AccessibilityNodeInfo, labels: Set<String>): Boolean =
         norm(node.text?.toString()).trim() in labels ||
             norm(node.contentDescription?.toString()).trim() in labels
@@ -1526,45 +1514,38 @@ tv.setOnTouchListener { _, event ->
     }
 
     private fun findProfileAction(
-    root: AccessibilityNodeInfo,
-    handle: String
-): AccessibilityNodeInfo? {
+        root: AccessibilityNodeInfo,
+        handle: String
+    ): AccessibilityNodeInfo? {
 
-    val anchors = mutableListOf<AccessibilityNodeInfo>()
-    collectExactLabels(root, setOf(handle, "@$handle"), anchors)
+        val anchors = mutableListOf<AccessibilityNodeInfo>()
+        collectExactLabels(root, setOf(handle, "@$handle"), anchors)
+        if (anchors.isEmpty()) return null
 
-    if (anchors.isEmpty()) return null
+        val actions = mutableListOf<AccessibilityNodeInfo>()
+        collectExactLabels(root, followStateLabels, actions)
+        if (actions.isEmpty()) return null
 
-    val actions = mutableListOf<AccessibilityNodeInfo>()
-    collectExactLabels(root, followStateLabels, actions)
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
 
-    if (actions.isEmpty()) return null
+        for (anchor in anchors) {
+            val anchorBounds = Rect()
+            anchor.getBoundsInScreen(anchorBounds)
 
-    val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
-
-    for (anchor in anchors) {
-        val anchorBounds = Rect()
-        anchor.getBoundsInScreen(anchorBounds)
-
-        for (action in actions) {
-            val actionBounds = Rect()
-            action.getBoundsInScreen(actionBounds)
-
-            if (actionBounds.width() <= 0 || actionBounds.height() <= 0) continue
-
-            val distance = actionBounds.centerY() - anchorBounds.centerY()
-
-            if (distance > 0) {
-                candidates.add(Pair(distance, action))
+            for (action in actions) {
+                val actionBounds = Rect()
+                action.getBoundsInScreen(actionBounds)
+                if (actionBounds.width() <= 0 || actionBounds.height() <= 0) continue
+                val distance = actionBounds.centerY() - anchorBounds.centerY()
+                if (distance > 0) candidates.add(Pair(distance, action))
             }
         }
+
+        return candidates.minByOrNull { it.first }?.second
     }
 
-    return candidates.minByOrNull { it.first }?.second
-}
-
-        private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
-             val handle = expectedHandle
+    private fun handleInstagramProfile(root: AccessibilityNodeInfo, now: Long) {
+        val handle = expectedHandle
         if (handle == null) {
             note("DIAG : profil ouvert, mais expectedHandle est vide")
             return
@@ -1574,11 +1555,9 @@ tv.setOnTouchListener { _, event ->
         if (action == null) {
             val labels = mutableListOf<AccessibilityNodeInfo>()
             collectExactLabels(root, followStateLabels, labels)
-
             val found = labels.mapNotNull {
                 it.text?.toString() ?: it.contentDescription?.toString()
             }.joinToString(", ")
-
             note("DIAG : bouton introuvable pour @$handle [$found]")
             return
         }
@@ -1624,12 +1603,13 @@ tv.setOnTouchListener { _, event ->
             }
         }
     }
+
     private val blockTexts = listOf(
         "action bloquée", "action blocked", "réessayez plus tard", "try again later",
         "limitons certaines activités", "we limit how often"
     )
 
-        private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
+    private fun isActionBlocked(root: AccessibilityNodeInfo): Boolean =
         blockTexts.any { has(root, it) }
 
     private fun returnToPlatform() {
@@ -1745,7 +1725,7 @@ tv.setOnTouchListener { _, event ->
         return text.toString()
     }
 
-        private fun refreshList() {
+    private fun refreshList() {
         val now = System.currentTimeMillis()
         if (now - lastRefresh < refreshGap) return
         lastRefresh = now
@@ -1780,7 +1760,6 @@ tv.setOnTouchListener { _, event ->
         if (!onList(root)) return
 
         val d = resources.displayMetrics
-
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         try {
             findAll(root, "instagram", nodes)
@@ -1827,7 +1806,7 @@ tv.setOnTouchListener { _, event ->
         BotState.skip(handle.second, this)
     }
 
-        private fun collectCloseCandidates(
+    private fun collectCloseCandidates(
         n: AccessibilityNodeInfo?,
         anchorTop: Int,
         out: MutableList<Pair<Int, AccessibilityNodeInfo>>
@@ -1860,7 +1839,6 @@ tv.setOnTouchListener { _, event ->
         val bounds = Rect()
         anchor.getBoundsInScreen(bounds)
 
-        // 1) Le bouton de fermeture trouvé dans l'arbre (indépendant de l'écran)
         val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         try {
             collectCloseCandidates(root, bounds.top, candidates)
@@ -1880,29 +1858,27 @@ tv.setOnTouchListener { _, event ->
             }
         }
 
-        // 2) Dernier recours : position calculée (écran de référence 1080 px)
         note("Fermeture : bouton introuvable, tap par position")
         val width = resources.displayMetrics.widthPixels
         tap(width * 0.905f, bounds.exactCenterY() - 155f * (width / 1080f))
     }
 
-    // Tout titre « <action> sur <réseau> » (Regarder sur Telegram, etc.)
     private val titleRegex = Regex("^[^@]{2,30} sur [^@]{1,30}$")
 
-        private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
+    private fun collectTitles(n: AccessibilityNodeInfo?, out: MutableList<Pair<Int, String>>) {
         if (n == null) return
         val text = n.text?.toString()?.trim().orEmpty()
         val t = norm(text)
         if (text.isNotEmpty() &&
-    '$' !in text &&
-    ':' !in text &&
-    "places" !in t &&
-    "tâche" !in t &&
-    "taches" !in t &&
-    "récompense" !in t &&
-    "recompense" !in t &&
-    titleRegex.matches(t)
-) {
+            '$' !in text &&
+            ':' !in text &&
+            "places" !in t &&
+            "tâche" !in t &&
+            "taches" !in t &&
+            "récompense" !in t &&
+            "recompense" !in t &&
+            titleRegex.matches(t)
+        ) {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
             out.add(Pair(bounds.top, text))
@@ -1910,7 +1886,7 @@ tv.setOnTouchListener { _, event ->
         for (i in 0 until n.childCount) collectTitles(n.getChild(i), out)
     }
 
-            private data class SheetText(val top: Int, val left: Int, val text: String)
+    private data class SheetText(val top: Int, val left: Int, val text: String)
 
     private val titleNoise = setOf(
         "en cours", "en vérification", "en verification",
@@ -1928,7 +1904,6 @@ tv.setOnTouchListener { _, event ->
         for (i in 0 until n.childCount) collectSheetTexts(n.getChild(i), out)
     }
 
-        // Titres connus : une ligne qui commence par l'un de ces mots et contient « sur »
     private val taskTitleWords = listOf(
         "abonnement", "j'aime", "jaime", "commentaire", "partage", "partager",
         "vue", "vues", "regarder", "start", "like", "follow", "comment", "share",
@@ -1945,7 +1920,6 @@ tv.setOnTouchListener { _, event ->
         return taskTitleWords.any { t.startsWith(it) } && (" sur " in t || t.startsWith("start"))
     }
 
-    // Titre de la fenêtre : texte du dictionnaire, situé au-dessus de « RÉCOMPENSE »
     private fun sheetTitle(root: AccessibilityNodeInfo): String? {
         return try {
             val anchors = mutableListOf<AccessibilityNodeInfo>()
@@ -1964,6 +1938,7 @@ tv.setOnTouchListener { _, event ->
             null
         }
     }
+
     // ---------- Lecture, clics et gestes ----------
 
     private fun norm(s: String?): String =
@@ -2009,9 +1984,7 @@ tv.setOnTouchListener { _, event ->
                 if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     return true
                 }
-            } catch (_: Exception) {
-                // Nœud détaché : on continue avec le parent ou on retombe sur le tap
-            }
+            } catch (_: Exception) {}
             cur = try {
                 cur.parent
             } catch (_: Exception) {
@@ -2019,7 +1992,6 @@ tv.setOnTouchListener { _, event ->
             }
         }
 
-        // Fallback : tap au centre des bounds
         return try {
             val bounds = Rect()
             n.getBoundsInScreen(bounds)
@@ -2046,9 +2018,7 @@ tv.setOnTouchListener { _, event ->
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
-    override fun onInterrupt() {
-    // Ne pas arrêter le bot lors d'une interruption temporaire
-}
+    override fun onInterrupt() {}
 
     override fun onDestroy() {
         running = false
