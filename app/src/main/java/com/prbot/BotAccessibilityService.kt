@@ -1262,6 +1262,7 @@ class BotAccessibilityService : AccessibilityService() {
                 tap(r.exactCenterX(), r.exactCenterY())
                 return
                     }
+        }
 
         if (sameSheetOpenCount >= 3 || startClickTries >= 6) {
             note("Commencer inopérant : fermeture de la sheet pour retenter")
